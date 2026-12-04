@@ -12,7 +12,7 @@ const server = await createServer({
 });
 
 try {
-  const { synthesizeAnimationControllersFromBytecode, orderPlayerAnimationControllerIds } =
+  const { applyControllerAnimationLoopOverrides, synthesizeAnimationControllersFromBytecode, orderPlayerAnimationControllerIds } =
     await server.ssrLoadModule('/src/utils/animationControllerSynthesizer.ts');
 
   const field = (owner, name) => ({
@@ -413,6 +413,52 @@ try {
       Object.values(palGraph.states).some((state) => state.blend_transition !== undefined)) {
     throw new Error('PAL movement/first-person predicates or factory priority semantics were not preserved: ' + JSON.stringify(palGraph));
   }
+  const sharedClip = 'animation.fixture.shared';
+  const sharedSourceClip = {
+    animation_length: 0.5,
+    loop: false,
+    bones: { right_arm: { rotation: { '0': [0, 0, 0], '0.5': [20, 0, 0] } } },
+  };
+  const loopOverrideFixtures = [
+    {
+      filePath: 'animation_controllers/pal_loop.controller.json',
+      controllerId: 'controller.animation.pal_loop',
+      ownerId: 'player',
+      sourceClass: 'fixture.PalLoop',
+      kind: 'animation-controller',
+      states: ['default', 'play'],
+      animationLoopOverrides: { [sharedClip]: true },
+      json: JSON.stringify({ format_version: '1.10.0', animation_controllers: {
+        'controller.animation.pal_loop': { initial_state: 'default', states: { default: { transitions: [{ play: 'query.is_moving' }] }, play: { animations: [sharedClip], transitions: [] } } },
+      } }),
+    },
+    {
+      filePath: 'animation_controllers/pal_hold.controller.json',
+      controllerId: 'controller.animation.pal_hold',
+      ownerId: 'player',
+      sourceClass: 'fixture.PalHold',
+      kind: 'animation-controller',
+      states: ['default', 'play'],
+      animationLoopOverrides: { [sharedClip]: 'hold_on_last_frame' },
+      json: JSON.stringify({ format_version: '1.10.0', animation_controllers: {
+        'controller.animation.pal_hold': { initial_state: 'default', states: { default: { transitions: [{ play: 'query.is_using_item' }] }, play: { animations: [sharedClip], transitions: [] } } },
+      } }),
+    },
+  ];
+  const loopAliasResult = applyControllerAnimationLoopOverrides(loopOverrideFixtures, { [sharedClip]: sharedSourceClip });
+  const loopControllerDocs = loopAliasResult.controllers.map((controller) => JSON.parse(controller.json));
+  const loopAliasIds = loopControllerDocs.map((doc) => Object.values(doc.animation_controllers)[0].states.play.animations[0]);
+  if (loopAliasResult.aliasesCreated !== 2 || loopAliasIds[0] === loopAliasIds[1] ||
+      loopAliasResult.clips[sharedClip].loop !== false ||
+      loopAliasResult.clips[loopAliasIds[0]].loop !== true ||
+      loopAliasResult.clips[loopAliasIds[1]].loop !== 'hold_on_last_frame') {
+    throw new Error('PAL controller-scoped loop aliases mutated a shared source clip or conflated layer modes: ' + JSON.stringify({
+      aliasesCreated: loopAliasResult.aliasesCreated,
+      loopAliasIds,
+      sourceLoop: loopAliasResult.clips[sharedClip].loop,
+    }));
+  }
+
   const orderedPalLayers = orderPlayerAnimationControllerIds(
     ['player_base', 'pal_high_first', 'pal_low', 'pal_high_second'],
     [

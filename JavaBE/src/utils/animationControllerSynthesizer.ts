@@ -1,5 +1,6 @@
 import type { DecompileClassSummary } from '@/types/remaker';
 import type { JvmClassIR, JvmInstruction, JvmMethodIR } from '@/utils/jvmBytecodeIR';
+import type { BedrockAnimationClip } from '@/utils/animationTranslator';
 
 /**
  * Java controller reconstruction is evidence-driven. A class name or an animation-related
@@ -32,6 +33,69 @@ export interface SynthesizedController {
   kind: 'animation-controller' | 'state-machine';
   states: string[];
   json: string;
+}
+
+/**
+ * PAL RawAnimation loop modes belong to a controller stage, not to the shared source clip.
+ * Clone each overridden clip per controller/mode and rewrite that controller's references so
+ * two PAL layers can safely use the same source animation with different loop semantics.
+ */
+export function applyControllerAnimationLoopOverrides(
+  controllers: SynthesizedController[],
+  sourceClips: Record<string, BedrockAnimationClip>,
+): { controllers: SynthesizedController[]; clips: Record<string, BedrockAnimationClip>; aliasesCreated: number; warnings: string[] } {
+  const clips: Record<string, BedrockAnimationClip> = { ...sourceClips };
+  const aliasByMode = new Map<string, string>();
+  const warnings: string[] = [];
+  let aliasesCreated = 0;
+  const updatedControllers = controllers.map((controller) => {
+    if (!controller.animationLoopOverrides || Object.keys(controller.animationLoopOverrides).length === 0) return controller;
+    let document: Record<string, any>;
+    try {
+      document = JSON.parse(controller.json);
+    } catch {
+      warnings.push(`${controller.controllerId}: generated controller JSON could not be parsed for PAL loop-mode aliasing`);
+      return controller;
+    }
+    const controllerDocument = Object.values(document.animation_controllers ?? {})[0] as Record<string, any> | undefined;
+    const states = controllerDocument?.states;
+    if (!states || typeof states !== 'object') {
+      warnings.push(`${controller.controllerId}: generated controller has no state map for PAL loop-mode aliasing`);
+      return controller;
+    }
+    for (const state of Object.values(states) as Array<Record<string, any>>) {
+      if (!Array.isArray(state.animations)) continue;
+      state.animations = state.animations.map((animationId: unknown) => {
+        if (typeof animationId !== 'string') return animationId;
+        const loopMode = controller.animationLoopOverrides?.[animationId];
+        if (loopMode === undefined) return animationId;
+        const sourceClip = sourceClips[animationId];
+        if (!sourceClip) {
+          warnings.push(`${controller.controllerId}: loop override for missing clip "${animationId}" was withheld`);
+          return animationId;
+        }
+        const modeName = loopMode === true ? 'loop' : loopMode === 'hold_on_last_frame' ? 'hold' : 'once';
+        const aliasKey = `${animationId}|${modeName}`;
+        let aliasId = aliasByMode.get(aliasKey);
+        if (!aliasId) {
+          const base = `animation.javabe.pal_${cleanIdentifier(animationId)}_${modeName}`;
+          aliasId = base;
+          let suffix = 2;
+          while (clips[aliasId] && JSON.stringify(clips[aliasId]) !== JSON.stringify({ ...sourceClip, loop: loopMode })) {
+            aliasId = `${base}_${suffix++}`;
+          }
+          aliasByMode.set(aliasKey, aliasId);
+          if (!clips[aliasId]) {
+            clips[aliasId] = { ...sourceClip, loop: loopMode };
+            aliasesCreated += 1;
+          }
+        }
+        return aliasId;
+      });
+    }
+    return { ...controller, json: JSON.stringify(document, null, 2) };
+  });
+  return { controllers: updatedControllers, clips, aliasesCreated, warnings };
 }
 
 export interface ControllerSynthesis {
