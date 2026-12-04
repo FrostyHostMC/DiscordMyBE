@@ -223,16 +223,18 @@ function bytecodeEvidenceForClip(
 }
 
 /**
- * Perspective must come from explicit source identity, not from the bones a clip moves.
- * Third-person sword swings, punches and emotes commonly animate only arms/hands; gating every
- * upper-body-only clip behind query.is_first_person makes those animations invisible to everyone
- * watching the player in third person, with no content-log error. The view-model mapper already
- * uses these explicit identity tags, so keep trigger activation consistent with that contract.
+ * First-person is a stricter contract than a name tag. A clip must be explicitly identified as a
+ * view-model animation AND every animated bone must be an arm/hand/item track. Head, torso and leg
+ * tracks stay third-person: those bones are attached to the player camera/body and can put the
+ * first-person camera inside the face even when the source filename says "first_person".
+ *
+ * Arm-only third-person punches remain third-person unless the source explicitly tags them.
  */
-function perspectiveOf(clipId: string): 'first' | 'third' {
-  return /first[_-]?person|firstperson|view[_-]?model|item[_-]?in[_-]?hand|hand[_-]?pose|arm[_-]?pose/i.test(clipId)
-    ? 'first'
-    : 'third';
+function perspectiveOf(clipId: string, clip: BedrockAnimationClip): 'first' | 'third' {
+  const explicitlyTagged = /first[_-]?person|firstperson|view[_-]?model|item[_-]?in[_-]?hand|hand[_-]?pose|arm[_-]?pose/i.test(clipId);
+  const bones = Object.keys(clip.bones ?? {});
+  const firstPersonSafeBones = bones.length > 0 && bones.every((bone) => /arm|hand|sleeve|item/i.test(bone));
+  return explicitlyTagged && firstPersonSafeBones ? 'first' : 'third';
 }
 
 /** Require the actual Java mod identity and mixin class; an asset-only pack is not proof of its state machine. */
@@ -522,7 +524,7 @@ export function translatePlayerTriggers(options: {
       if (!rule.clip.test(tail) && !rule.clip.test(clipId)) return false;
       return [...identityTokens(tail)].some((token) => rule.clip.test(token)) || rule.clip.test(tail);
     });
-    const perspective = perspectiveOf(clipId);
+    const perspective = perspectiveOf(clipId, clip);
 
     if (seriousPlayerAdapter) {
       const sourceTrigger = seriousPlayerAnimationTrigger(clipId, shortName, sourceClipId);
