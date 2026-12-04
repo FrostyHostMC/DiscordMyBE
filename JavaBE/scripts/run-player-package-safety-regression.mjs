@@ -140,8 +140,8 @@ try {
     },
   });
 
-  const makePack = (controllerOverride = controller, entityOverride = baseEntity()) => ({
-    'entity/player.entity.json': JSON.stringify(entityOverride()),
+  const makePack = (controllerOverride = controller, entityFactory = baseEntity) => ({
+    'entity/player.entity.json': JSON.stringify(entityFactory()),
     [controllerPath]: JSON.stringify({
       format_version: '1.10.0',
       animation_controllers: { [controllerId]: controllerOverride },
