@@ -324,7 +324,7 @@ export function validateAnimationRuntime(input: {
   checks.push({
     id: 'first-person',
     label: 'First-person wiring',
-    rule: 'A clip gated on query.is_first_person only plays when the player entity binds a first-person render controller; arm and held-item positioning depends on it.',
+    rule: 'A clip gated on query.is_first_person or variable.is_first_person only plays when the player entity binds a first-person render controller; arm and held-item positioning depends on it.',
     status:
       firstPersonStates === 0
         ? 'not-measured'
@@ -353,7 +353,7 @@ export function validateAnimationRuntime(input: {
     detail:
       thirdPersonStates === 0
         ? 'No activation entry targets the third-person view.'
-        : `${thirdPersonStates} third-person state(s) gated with !query.is_first_person or a state condition.`,
+        : `${thirdPersonStates} third-person state(s) gated with !query.is_first_person or !variable.is_first_person.`,
   });
 
   const danglingDependencies = [
