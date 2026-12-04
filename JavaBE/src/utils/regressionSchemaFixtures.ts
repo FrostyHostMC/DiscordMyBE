@@ -2302,7 +2302,7 @@ export function measureSeriousPlayerAnimationSourceAdapter(): RegressionFixtureR
   const hasVariable = (name: string, statements: string[]) => statements.some((statement) => statement.startsWith(`variable.${name} =`));
   const statementFor = (name: string) => preAnimation.find((statement) => statement.startsWith(`variable.${name} =`)) ?? '';
   const sourceMovementVariables = [
-    'spa_move_speed', 'spa_turn_delta', 'spa_previous_body_yaw',
+    'spa_turn_delta', 'spa_previous_body_yaw',
   ] as const;
   const sourceVariableTranslations = sourceMovementVariables.map((name) => {
     const baseline = PLAYER_SCOPE_VARIABLE_EXPRESSIONS[name];
@@ -2314,6 +2314,17 @@ export function measureSeriousPlayerAnimationSourceAdapter(): RegressionFixtureR
   });
   const locomotion = triggerReport.triggers.filter((trigger) => trigger.status === 'mapped');
   const backwardTrigger = triggerReport.triggers.find((trigger) => trigger.sourceClipId === 'walking_backwards');
+  const walkingTrigger = triggerReport.triggers.find((trigger) => trigger.sourceClipId === 'walking');
+  const runningTrigger = triggerReport.triggers.find((trigger) => trigger.sourceClipId === 'running');
+  const baseStates = baseId ? baseDoc?.doc?.animation_controllers?.[baseId]?.states ?? {} : {};
+  const backwardStateEntry = Object.entries(baseStates).find(([, state]: [string, any]) =>
+    Array.isArray(state.animations) && state.animations.includes(backwardTrigger?.clipId),
+  );
+  const backwardGuard = backwardStateEntry
+    ? baseStates.base?.transitions?.find((transition: Record<string, string>) =>
+        Object.prototype.hasOwnProperty.call(transition, backwardStateEntry[0]),
+      )?.[backwardStateEntry[0]]
+    : undefined;
   const shieldIds = [
     'animation.seriousplayeranimations.shield',
     'animation.seriousplayeranimations.shield_sneak',
@@ -2329,10 +2340,10 @@ export function measureSeriousPlayerAnimationSourceAdapter(): RegressionFixtureR
     actual: assetOnlyReport.sourceProfileCandidate ?? `${assetOnlyReport.unresolved} unresolved clip(s)`,
     passed: !assetOnlyReport.sourceProfile && assetOnlyReport.sourceProfileCandidate?.includes('base Java mod JAR required') === true && assetOnlyReport.unresolved === assetOnlyReport.clipsInspected
   }, {
-    label: 'all safely expressible locomotion clips receive source-derived conditions',
-    expected: 'standing idle, forward walk, sprint, sneak idle and sneak walk mapped; backwards explicitly withheld',
+    label: 'all source-derived locomotion clips receive exact movement guards',
+    expected: 'six source states mapped, including signed backwards walking',
     actual: `${locomotion.length} mapped locomotion trigger(s); backwards=${backwardTrigger?.status ?? 'missing'}`,
-    passed: locomotion.length === 5 && locomotion.every((trigger) => Boolean(trigger.condition)) && backwardTrigger?.status === 'unresolved' && !backwardTrigger.condition
+    passed: locomotion.length === 6 && locomotion.every((trigger) => Boolean(trigger.condition)) && backwardTrigger?.status === 'mapped' && Boolean(backwardGuard?.includes('query.position_delta(0)') && backwardGuard.includes('query.position_delta(2)') && backwardGuard.includes('math.cos(query.body_y_rotation + 90.0)'))
   }, {
     label: 'the extra animation.running definition is not falsely activated',
     expected: 'unreferenced source definition remains unresolved',
@@ -2350,9 +2361,9 @@ export function measureSeriousPlayerAnimationSourceAdapter(): RegressionFixtureR
     passed: controller.controllerIds.length === 2 && controllerDocs.length === 2 && Boolean(baseId && overlayId)
   }, {
     label: 'locomotion and shield states do not compete in the same controller',
-    expected: 'five supported locomotion clips in base; two shield clips in overlay',
+    expected: 'six supported locomotion clips in base; two shield clips in overlay',
     actual: `base=${baseStateClips.length}, overlay=${overlayStateClips.length}`,
-    passed: clipNames.filter((name) => !['shield', 'shield_sneak', 'walking_backwards'].includes(name)).every((name) => baseStateClips.includes(`animation.seriousplayeranimations.${name}`)) &&
+    passed: clipNames.filter((name) => !['shield', 'shield_sneak'].includes(name)).every((name) => baseStateClips.includes(`animation.seriousplayeranimations.${name}`)) &&
       shieldIds.every((id) => overlayStateClips.includes(id)) &&
       shieldIds.every((id) => !baseStateClips.includes(id)) &&
       Boolean(javaRunningTrigger && baseStateClips.includes(javaRunningTrigger.clipId)) &&
@@ -2363,24 +2374,29 @@ export function measureSeriousPlayerAnimationSourceAdapter(): RegressionFixtureR
     actual: JSON.stringify(sourceVariableTranslations.filter((entry) => entry.unresolved.length > 0 || entry.rejected.length > 0)),
     passed: sourceVariableTranslations.every((entry) => entry.unresolved.length === 0 && entry.rejected.length === 0)
   }, {
-    label: 'safe movement magnitude and body-turn inputs are restored in player Molang scope',
-    expected: 'modified_move_speed and body-yaw delta variables injected',
+    label: 'source body-turn inputs are restored without inventing a walk-speed proxy',
+    expected: 'body-yaw delta and previous body-yaw variables injected; no spa_move_speed variable',
     actual: sourceMovementVariables.filter((name) => hasVariable(name, preAnimation)).join(', ') || 'none',
-    passed: sourceMovementVariables.every((name) => hasVariable(name, preAnimation))
+    passed: sourceMovementVariables.every((name) => hasVariable(name, preAnimation)) && !hasVariable('spa_move_speed', preAnimation)
   }, {
-    label: 'player locomotion no longer invokes position_delta without a player entity context',
-    expected: 'spa_move_speed reads query.modified_move_speed; no position_delta dependency',
-    actual: statementFor('spa_move_speed') || 'missing',
-    passed: statementFor('spa_move_speed').includes('query.modified_move_speed') &&
+    label: 'signed position deltas are evaluated only in the player animation controller',
+    expected: 'controller guard uses position_delta; player pre_animation contains no position_delta',
+    actual: backwardGuard ?? 'missing backward controller guard',
+    passed: Boolean(backwardGuard?.includes('query.position_delta(0)') && backwardGuard.includes('query.position_delta(2)')) &&
       !preAnimation.some((statement) => statement.includes('query.position_delta'))
   }, {
-    label: 'backward locomotion is reported rather than guessed from movement magnitude',
-    expected: 'walking_backwards unresolved without a signed movement vector',
-    actual: backwardTrigger?.status ?? 'missing',
-    passed: backwardTrigger?.status === 'unresolved' && !backwardTrigger.condition
+    label: 'forward walk and run preserve the source 0.23 horizontal-speed split',
+    expected: 'walking below 0.23; running above 0.23 while sprinting',
+    actual: `walking=${walkingTrigger?.condition ?? 'missing'}; running=${runningTrigger?.condition ?? 'missing'}`,
+    passed: Boolean(walkingTrigger?.condition?.includes(' < 0.23') && walkingTrigger.condition.includes(' > 0.0') && runningTrigger?.condition?.includes(' > 0.23') && runningTrigger.condition.includes('query.is_sprinting'))
   }, {
-    label: 'the previous position and body-yaw variables start from source initial values',
-    expected: 'spa_previous_body_yaw initializes to 0.0; no position-delta variables are emitted',
+    label: 'backward locomotion uses the source movement-vector dot product',
+    expected: 'walking_backwards mapped only when signed movement points behind body yaw',
+    actual: backwardTrigger?.condition ?? 'missing',
+    passed: backwardTrigger?.status === 'mapped' && Boolean(backwardTrigger.condition?.includes('query.position_delta(0)') && backwardTrigger.condition.includes('query.position_delta(2)') && backwardTrigger.condition.includes('math.cos(query.body_y_rotation + 90.0)'))
+  }, {
+    label: 'the previous body-yaw variable starts from the source initial value',
+    expected: 'spa_previous_body_yaw initializes to 0.0; horizontal movement is measured in the controller',
     actual: initialize.filter((statement) => statement.startsWith('variable.spa_previous_body_yaw =')).join(', ') || 'missing',
     passed: initialize.some((statement) => statement.startsWith('variable.spa_previous_body_yaw = 0.0'))
   }, {
