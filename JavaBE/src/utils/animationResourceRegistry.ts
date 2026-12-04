@@ -437,8 +437,9 @@ function directViewGate(condition: string): 'first' | 'third' | null {
     const terms = splitTopLevelConjunction(stripped);
     if (terms.length > 1) { pending.push(...terms); continue; }
     const term = terms[0] ?? stripped;
-    if (term === 'query.is_first_person') return 'first';
-    if (term === '!query.is_first_person') return 'third';
+    const normalized = term.replace(/\\bvariable\\.is_first_person\\b/g, 'query.is_first_person');
+    if (normalized === 'query.is_first_person') return 'first';
+    if (normalized === '!query.is_first_person') return 'third';
   }
   return null;
 }
@@ -586,9 +587,9 @@ export function buildAnimationResourceRegistry(input: {
         continue;
       }
       conditionalStates += 1;
-      const hasFirstPersonNegation = /!\s*\(?\s*query\.is_first_person\s*\)?/.test(condition);
-      const hasPositiveFirstPerson = /query\.is_first_person/.test(
-        condition.replace(/!\s*\(?\s*query\.is_first_person\s*\)?/g, ''),
+      const hasFirstPersonNegation = /!\\s*\\(?\\s*(?:query|variable)\\.is_first_person\\s*\\)?/.test(condition);
+      const hasPositiveFirstPerson = /(?:query|variable)\\.is_first_person/.test(
+        condition.replace(/!\\s*\\(?\\s*(?:query|variable)\\.is_first_person\\s*\\)?/g, ''),
       );
       if (hasPositiveFirstPerson) {
         firstPersonStates += 1;
