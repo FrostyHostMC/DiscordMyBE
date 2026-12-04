@@ -498,6 +498,13 @@ export function validateAnimationFidelity(input: {
     Object.entries(input.sourceClipIdByExportedClipId ?? {}).map(([exportedId, sourceId]) => [sourceId, exportedId]),
   );
   const deliberatelyInactive = new Set(registry.metrics.deliberatelyInactiveClips);
+  // Compare shipped ids through the source->export mapping. Player bridge clips are renamed
+  // (for example animation.walking -> animation.player.player.walking), but are still interpreted.
+  const interpretedShippedClipIds = new Set(
+    Object.values(ir.clips).map((clip) =>
+      input.sourceClipIdToExportedClipId?.[clip.id] ?? exportedClipIdBySourceId.get(clip.id) ?? clip.id,
+    ),
+  );
 
   for (const { id: clipId, definitions } of registry.metrics.duplicateAnimationIds) {
     issues.push({
@@ -728,7 +735,7 @@ export function validateAnimationFidelity(input: {
   // Clips that ship but the interpretation stage never saw: registered motion with no source
   // record is a conflict/override risk and is reported rather than assumed correct.
   for (const clipId of Object.keys(shipped)) {
-    if (ir.clips[clipId]) continue;
+    if (interpretedShippedClipIds.has(clipId) || ir.clips[clipId]) continue;
     if (ENGINE_VANILLA.test(clipId)) continue;
     issues.push({
       severity: 'info',
