@@ -346,12 +346,17 @@ export function enforcePlayerWiring(input: {
   // Unregistered documents are not attached by filename or identifier guess; the final dependency
   // graph keeps those source clips visible as missing registrations instead of misbinding a mob rig.
   // 3. Molang context validation on the player definition itself.
-  const rewritten = walkMolang(description, (value) => {
+  // Player entity scripts and render-controller conditions execute in different Molang contexts.
+  // Treating render-controller queries as player-entity queries incorrectly rejected vanilla
+  // query.is_spectator gates and could leave first-person/third-person rendering broken.
+  const originalRenderControllers = description.render_controllers;
+  const playerScopeDescription = { ...description, render_controllers: [] };
+  const rewritten = walkMolang(playerScopeDescription, (value) => {
     report.molangExpressionsChecked += 1;
     const translation = translateMolangExpression(value, 'player_entity');
     if (translation.changes.length > 0) report.molangRewritten += 1;
     for (const entry of translation.unresolved) {
-      report.molangUnresolved.push(`${entry.query} — ${entry.reason}`);
+      report.molangUnresolved.push(`player entity: ${entry.query} — ${entry.reason}`);
     }
     for (const entry of translation.rejected) {
       report.molangInvalidCalls.push(`${entry.call} — ${entry.reason}`);
@@ -362,6 +367,18 @@ export function enforcePlayerWiring(input: {
     for (const key of Object.keys(description)) delete description[key];
     Object.assign(description, rewritten);
   }
+  description.render_controllers = walkMolang(originalRenderControllers, (value) => {
+    report.molangExpressionsChecked += 1;
+    const translation = translateMolangExpression(value, 'controller');
+    if (translation.changes.length > 0) report.molangRewritten += 1;
+    for (const entry of translation.unresolved) {
+      report.molangUnresolved.push(`player render controller: ${entry.query} — ${entry.reason}`);
+    }
+    for (const entry of translation.rejected) {
+      report.molangInvalidCalls.push(`${entry.call} — ${entry.reason}`);
+    }
+    return translation.expression;
+  });
   if (report.molangUnresolved.length > 0) {
     report.blocking.push(
       `${report.molangUnresolved.length} Molang reference(s) in the player definition have no equivalent in a player client entity, so the poses that depend on them cannot fire.`,
