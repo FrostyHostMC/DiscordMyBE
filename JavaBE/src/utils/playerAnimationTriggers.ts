@@ -263,6 +263,39 @@ function hasSeriousPlayerAnimationsNamespace(entries: ExtractedZipEntry[]): bool
   );
 }
 
+/**
+ * A Serious Player Animations resource pack intentionally contains no Java mod classes.
+ * Recognise the add-on from its reserved namespace plus the canonical animation filenames
+ * and clip identifiers. Require a multi-clip signature; a lone file in this namespace is
+ * only a candidate and must not activate framework-specific playback rules.
+ */
+function hasSeriousPlayerAnimationsResourcePackProfile(
+  entries: ExtractedZipEntry[],
+  clips: Record<string, BedrockAnimationClip>,
+  sourceClipIdsByClipId: Record<string, string> = {},
+): boolean {
+  if (!hasSeriousPlayerAnimationsNamespace(entries)) return false;
+  const known = new Set([
+    'idle_standing',
+    'walking',
+    'walking_backwards',
+    'idle_sneak',
+    'walking_sneak',
+    'walking_sneak_backwards',
+    'shield',
+    'shield_sneak',
+  ]);
+  const paths = new Set(entries.map((entry) =>
+    entry.path.replace(/\\/g, '/').toLowerCase().split('/').pop()?.replace(/\\.json$/i, '') ?? '',
+  ));
+  const clipNames = new Set(Object.entries(clips).map(([clipId]) => {
+    const sourceId = sourceClipIdsByClipId[clipId] ?? clipId;
+    return (sourceId.split(/[.:/]+/).pop() ?? sourceId).toLowerCase();
+  }));
+  const matched = [...known].filter((name) => paths.has(name) && clipNames.has(name));
+  return matched.length >= 4;
+}
+
 function hasSeriousPlayerAnimationsProfile(entries: ExtractedZipEntry[]): boolean {
   const sourceEntry = entries.find((entry) => {
     const path = entry.path.replace(/\\/g, '/').toLowerCase();
@@ -460,6 +493,12 @@ export function translatePlayerTriggers(options: {
   const { classesScanned, hits, classEvidence } = scanJavaSignals(archiveEntries);
   const seriousPlayerProfile = hasSeriousPlayerAnimationsProfile(archiveEntries);
   const seriousPlayerNamespace = hasSeriousPlayerAnimationsNamespace(archiveEntries);
+  const seriousPlayerResourcePackProfile = hasSeriousPlayerAnimationsResourcePackProfile(
+    archiveEntries,
+    options.clips,
+    options.sourceClipIdsByClipId,
+  );
+  const seriousPlayerAdapter = seriousPlayerProfile || seriousPlayerResourcePackProfile;
   const palPlayerProfile = hasPalPlayerAnimationProfile(archiveEntries);
   const palPlayerNamespace = hasPalPlayerAnimationNamespace(archiveEntries);
   const usedShortNames = new Set<string>();
@@ -485,7 +524,7 @@ export function translatePlayerTriggers(options: {
     });
     const perspective = perspectiveOf(clipId);
 
-    if (seriousPlayerProfile) {
+    if (seriousPlayerAdapter) {
       const sourceTrigger = seriousPlayerAnimationTrigger(clipId, shortName, sourceClipId);
       if (sourceTrigger) {
         triggers.push(sourceTrigger);
@@ -625,10 +664,16 @@ export function translatePlayerTriggers(options: {
     unresolved: triggers.filter((t) => t.status === 'unresolved').length,
     classesScanned,
     javaSignals: [...hits.keys()],
-    sourceProfile: seriousPlayerProfile ? 'Serious Player Animations 1.1.1' : palPlayerProfile ? 'Player Animation Library (PAL)' : undefined,
-    sourceProfileCandidate: !seriousPlayerProfile && !palPlayerProfile
+    sourceProfile: seriousPlayerProfile
+      ? 'Serious Player Animations 1.1.1 (verified Java mod)'
+      : seriousPlayerResourcePackProfile
+        ? 'Serious Player Animations resource-pack contract (1.1.x-compatible)'
+        : palPlayerProfile
+          ? 'Player Animation Library (PAL)'
+          : undefined,
+    sourceProfileCandidate: !seriousPlayerAdapter && !palPlayerProfile
       ? seriousPlayerNamespace
-        ? 'Serious Player Animations 1.1.1 (base Java mod JAR required)'
+        ? 'Serious Player Animations resource namespace found, but its canonical multi-clip signature is incomplete'
         : palPlayerNamespace
           ? 'Player Animation Library (PAL) (matching Java controller classes not found)'
           : undefined
