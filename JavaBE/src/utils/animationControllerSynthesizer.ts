@@ -421,13 +421,14 @@ function queryForCall(name: string, owner?: string): string | null {
   const ownerName = (owner ?? '').replace(/\\/g, '/').toLowerCase();
   const isPalAnimationData = ownerName.includes('playeranimcore') && ownerName.endsWith('animationdata');
   if (isPalAnimationData && key === 'ismoving') {
-    // PAL AnimationData.isMoving() is velocity > 0.015F. AvatarAnimManager constructs
-    // velocity as (abs(deltaX) + abs(deltaZ)) / 2, so use the same player-animation
-    // position delta instead of the broader query.is_moving boolean.
-    return '((math.abs(query.position_delta(0)) + math.abs(query.position_delta(2))) / 2.0) > 0.015';
+    // PAL AnimationData.isMoving() is velocity > 0.015F. Bedrock does not expose PAL's
+    // raw player velocity tuple in player-controller context; position_delta is entity-scoped
+    // and logs "called without an entity specified" for player controllers. Use the supported
+    // player-safe movement-speed query with PAL's exact threshold rather than emitting an invalid query.
+    return 'query.modified_move_speed > 0.015';
   }
   if (isPalAnimationData && key === 'ismovinglenient') {
-    return '((math.abs(query.position_delta(0)) + math.abs(query.position_delta(2))) / 2.0) > 0.000001';
+    return 'query.modified_move_speed > 0.000001';
   }
   if (key === 'isfirstpersonpass') return 'query.is_first_person';
   const exact: Record<string, string> = {

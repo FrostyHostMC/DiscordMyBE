@@ -403,6 +403,10 @@ try {
   }
   const palGraph = JSON.parse(palControllerResult.json)
     .animation_controllers[palControllerResult.controllerId];
+  const palGraphJson = JSON.stringify(palGraph);
+  if (palGraphJson.includes('query.position_delta') || !palGraphJson.includes('query.modified_move_speed > 0.015')) {
+    throw new Error('PAL player movement controller emitted an entity-scoped query or lost the source threshold: ' + palGraphJson);
+  }
   const palDefaultTransitions = palGraph.states.default.transitions;
   const palConditions = palDefaultTransitions.map((entry) => Object.values(entry)[0]);
   const palWalkCondition = palConditions.find((condition) => String(condition).includes('math.abs(query.position_delta(0))'));
