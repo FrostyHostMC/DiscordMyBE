@@ -183,7 +183,7 @@ try {
     modId: 'player_safety_fixture',
     resourcePackFiles: makePack(unreachableController),
   });
-  assert.ok(unreachable.blocking.some((entry) => /unreachable/i.test(entry)),
+  assert.ok(unreachable.controllerDefects.some((entry) => /unreachable/i.test(entry)),
     'an unreachable animated state must block export');
 
   const unknownVariableController = structuredClone(controller);
@@ -194,7 +194,7 @@ try {
     modId: 'player_safety_fixture',
     resourcePackFiles: makePack(unknownVariableController),
   });
-  assert.ok(unknownVariable.blocking.some((entry) => /missing_player_signal/i.test(entry)),
+  assert.ok(unknownVariable.molangUnresolved.some((entry) => entry.includes('missing_player_signal')),
     'an undeclared Molang variable in a player controller must block export');
 
   const missingBaselineEntity = baseEntity();
