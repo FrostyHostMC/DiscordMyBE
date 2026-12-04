@@ -47,6 +47,10 @@ export interface PlayerWiringEnforcementReport {
   controllersInjected: Array<{ controller: string; controllerPath: string }>;
   controllersMissing: string[];
   controllerDefects: string[];
+  /** Animation identifiers selected by reachable, perspective-gated player controller states. */
+  controllerClipsReachable: string[];
+  /** Animation identifiers selected only by unreachable or perspective-unsafe states. */
+  controllerClipsUnreachable: string[];
   clipsShipped: number;
   animationAliasesDeclared: number;
   clipsRegisteredInjected: string[];
@@ -239,6 +243,8 @@ export function enforcePlayerWiring(input: {
     controllersInjected: [],
     controllersMissing: [],
     controllerDefects: [],
+    controllerClipsReachable: [],
+    controllerClipsUnreachable: [],
     clipsShipped: shippedClips.size,
     animationAliasesDeclared: 0,
     clipsRegisteredInjected: [],
@@ -443,10 +449,13 @@ export function enforcePlayerWiring(input: {
           report.controllerDefects.push(`${controllerId} animated state "${stateName}" is unreachable from initial_state "${initialState}".`);
         }
         const views = perspectiveByState.get(stateName) ?? new Set<'first' | 'third' | 'unknown'>(['unknown']);
+        const perspectiveSafe = !views.has('unknown') && !(views.has('first') && views.has('third'));
         if (views.has('unknown') || (views.has('first') && views.has('third'))) {
           report.controllerDefects.push(`${controllerId} animated state "${stateName}" has no single proven first-/third-person gate; it could leak body animation into the first-person camera.`);
         }
       }
+      const views = perspectiveByState.get(stateName) ?? new Set<'first' | 'third' | 'unknown'>(['unknown']);
+      const perspectiveSafe = !views.has('unknown') && !(views.has('first') && views.has('third'));
       const stateVariables = isRecord(state) && isRecord(state.variables) ? Object.keys(state.variables) : [];
       const stateDefined = new Set([...declaredPlayerVariables, ...stateVariables.map((key) => key.replace(/^variable\./, ''))]);
       for (const expression of collectStrings(state)) {
@@ -474,6 +483,11 @@ export function enforcePlayerWiring(input: {
           if (!mappedTarget.startsWith('animation.')) {
             report.controllerDefects.push(`${controllerId} state "${stateName}" selects alias "${alias}", which resolves to "${mappedTarget}" instead of an animation definition.`);
             continue;
+          }
+          if (reachable.has(stateName) && perspectiveSafe) {
+            report.controllerClipsReachable.push(mappedTarget);
+          } else {
+            report.controllerClipsUnreachable.push(mappedTarget);
           }
           if (shippedClips.has(mappedTarget) || isKnownVanillaPlayerAnimationReference(mappedTarget)) continue;
           report.controllerDefects.push(
@@ -518,6 +532,8 @@ export function enforcePlayerWiring(input: {
     );
   }
 
+  report.controllerClipsReachable = [...new Set(report.controllerClipsReachable)];
+  report.controllerClipsUnreachable = [...new Set(report.controllerClipsUnreachable)];
   report.animationAliasesDeclared = Object.keys(animations).length;
   report.animateEntries = animate.length;
 
