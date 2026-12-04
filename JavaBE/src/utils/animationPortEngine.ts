@@ -922,7 +922,7 @@ export function portMobAndPlayerAnimations(
   // earlier ones. Preserve explicit factory priorities and PAL's first-registered tie-break.
   const orderedPlayerControllerIds = orderPlayerAnimationControllerIds(playerControllerIds, controllerSynthesis.controllers);
   playerControllerIds.splice(0, playerControllerIds.length, ...orderedPlayerControllerIds);
-  if (playerControllerIds.length > playerControllerCountBeforeLateDiscovery || (hasPlayerOwnership && !playerWiring)) {
+  if (playerControllerIds.length > playerControllerCountBeforeLateDiscovery || loopAliasResult.aliasesCreated > 0 || (hasPlayerOwnership && !playerWiring)) {
     const updatedWiring = buildPlayerClientEntity({
       portedClips: playerRigBridge.clips,
       triggers: playerTriggers?.triggers ?? [],
