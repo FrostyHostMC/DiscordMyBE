@@ -174,8 +174,8 @@ try {
     modId: 'player_safety_fixture',
     resourcePackFiles: makePack(unsafeController),
   });
-  assert.ok(unsafe.blocking.some((entry) => /first-\/third-person gate|camera/i.test(entry)),
-    'an animated player state without a view gate must block export');
+  assert.ok(unsafe.controllerDefects.some((entry) => entry.includes('first-/third-person gate')),
+    `an animated player state without a view gate must block export: ${JSON.stringify({ blocking: unsafe.blocking, defects: unsafe.controllerDefects })}`);
 
   const unreachableController = structuredClone(controller);
   unreachableController.states.orphan = { animations: ['animation.fixture.walk'] };
