@@ -2231,6 +2231,17 @@ export function measureSeriousPlayerAnimationSourceAdapter(): RegressionFixtureR
     fixtureText('assets/seriousplayeranimations/player_animation/idle_standing.json', '{}'),
   ];
   const assetOnlyReport = translatePlayerTriggers({ clips, archiveEntries: assetOnlyEntries, sourceClipIdsByClipId });
+  const standalonePackEntries = clipNames.map((name) =>
+    fixtureText(
+      `assets/seriousplayeranimations/player_animation/${name}.json`,
+      JSON.stringify({ format_version: '1.8.0', animations: { [name]: { loop: true, bones: { torso: { rotation: { vector: [0, 0, 0] } } } } } }),
+    ),
+  );
+  const standalonePackReport = translatePlayerTriggers({
+    clips,
+    archiveEntries: standalonePackEntries,
+    sourceClipIdsByClipId,
+  });
   const archiveEntries = [
     ...assetOnlyEntries,
     fixtureText('fabric.mod.json', JSON.stringify({ id: 'seriousplayeranimations', version: '1.1.0' })),
@@ -2337,14 +2348,19 @@ export function measureSeriousPlayerAnimationSourceAdapter(): RegressionFixtureR
   ];
   const checks: RegressionAssertion[] = [{
     label: 'the Serious Player Animations resource namespace selects its known source profile',
-    expected: 'Serious Player Animations 1.1.1',
+    expected: 'Serious Player Animations 1.1.1 (verified Java mod)',
     actual: triggerReport.sourceProfile ?? 'no source profile',
-    passed: triggerReport.sourceProfile === 'Serious Player Animations 1.1.1'
+    passed: triggerReport.sourceProfile === 'Serious Player Animations 1.1.1 (verified Java mod)'
   }, {
-    label: 'an animation resource pack alone cannot activate a Java source adapter',
-    expected: 'missing base Java JAR is identified; all clips remain unresolved',
+    label: 'a standalone Pierced-style resource pack is recognised without bundling the Java framework',
+    expected: 'resource-pack contract recognised and canonical locomotion clips mapped',
+    actual: JSON.stringify({ profile: standalonePackReport.sourceProfile, mapped: standalonePackReport.mapped, unresolved: standalonePackReport.unresolved }),
+    passed: standalonePackReport.sourceProfile === 'Serious Player Animations resource-pack contract (1.1.x-compatible)' && standalonePackReport.mapped >= 6 && standalonePackReport.unresolved < standalonePackReport.clipsInspected
+  }, {
+    label: 'a partial namespace match is not enough to activate the source adapter',
+    expected: 'incomplete multi-clip signature remains a candidate and does not guess playback',
     actual: assetOnlyReport.sourceProfileCandidate ?? `${assetOnlyReport.unresolved} unresolved clip(s)`,
-    passed: !assetOnlyReport.sourceProfile && assetOnlyReport.sourceProfileCandidate?.includes('base Java mod JAR required') === true && assetOnlyReport.unresolved === assetOnlyReport.clipsInspected
+    passed: !assetOnlyReport.sourceProfile && assetOnlyReport.sourceProfileCandidate?.includes('multi-clip signature is incomplete') === true && assetOnlyReport.unresolved === assetOnlyReport.clipsInspected
   }, {
     label: 'all source-derived locomotion clips receive exact movement guards',
     expected: 'six source states mapped, including signed backwards walking',
