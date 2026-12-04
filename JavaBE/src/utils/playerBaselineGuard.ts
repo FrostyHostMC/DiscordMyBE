@@ -6,6 +6,11 @@ import {
   VANILLA_PLAYER_INITIALIZE,
   VANILLA_PLAYER_PRE_ANIMATION,
   VANILLA_PLAYER_VARIABLES,
+  VANILLA_PLAYER_MATERIALS,
+  VANILLA_PLAYER_TEXTURES,
+  VANILLA_PLAYER_GEOMETRY,
+  VANILLA_PLAYER_SCALE,
+  VANILLA_PLAYER_SHOULD_UPDATE_EFFECTS_OFFSCREEN,
   VANILLA_PLAYER_RENDER_CONTROLLERS,
   VANILLA_PLAYER_RENDER_CONTROLLER_IDS,
 } from '@/utils/vanillaPlayerBaseline';
@@ -31,6 +36,8 @@ export interface PlayerBaselineGuardReport {
   aliasesRestored: number;
   animateEntriesRestored: number;
   renderControllersRestored: number;
+  /** Missing vanilla material/texture/geometry/script settings restored without overwriting custom values. */
+  baselineFieldsRestored: number;
   /** Animate entries that still address no alias and no shipped definition, reported per document. */
   danglingEntries: Array<{ document: string; alias: string }>;
   summary: string;
@@ -136,6 +143,7 @@ export function guaranteePlayerBaselineWiring(input: {
     aliasesRestored: 0,
     animateEntriesRestored: 0,
     renderControllersRestored: 0,
+    baselineFieldsRestored: 0,
     danglingEntries: [],
     summary: '',
   };
@@ -154,6 +162,25 @@ export function guaranteePlayerBaselineWiring(input: {
       ? { ...description.animations }
       : {};
     const scripts: Record<string, unknown> = isRecord(description.scripts) ? { ...description.scripts } : {};
+    const existingMaterials = isRecord(description.materials) ? description.materials : {};
+    const materials = { ...VANILLA_PLAYER_MATERIALS, ...existingMaterials };
+    const existingTextures = isRecord(description.textures) ? description.textures : {};
+    const textures = { ...VANILLA_PLAYER_TEXTURES, ...existingTextures };
+    const existingGeometry = isRecord(description.geometry) ? description.geometry : {};
+    const geometry = { ...VANILLA_PLAYER_GEOMETRY, ...existingGeometry };
+    const materialsChanged = JSON.stringify(existingMaterials) !== JSON.stringify(materials);
+    const texturesChanged = JSON.stringify(existingTextures) !== JSON.stringify(textures);
+    const geometryChanged = JSON.stringify(existingGeometry) !== JSON.stringify(geometry);
+    const missingScriptSettings = Number(scripts.scale === undefined) + Number(description.should_update_effects_offscreen === undefined);
+    if (scripts.scale === undefined) scripts.scale = VANILLA_PLAYER_SCALE;
+    if (description.should_update_effects_offscreen === undefined) {
+      description.should_update_effects_offscreen = VANILLA_PLAYER_SHOULD_UPDATE_EFFECTS_OFFSCREEN;
+    }
+    report.baselineFieldsRestored +=
+      Object.keys(VANILLA_PLAYER_MATERIALS).filter((key) => existingMaterials[key] === undefined).length +
+      Object.keys(VANILLA_PLAYER_TEXTURES).filter((key) => existingTextures[key] === undefined).length +
+      Object.keys(VANILLA_PLAYER_GEOMETRY).filter((key) => existingGeometry[key] === undefined).length +
+      missingScriptSettings;
     const initializeMerge = mergeBaselineScriptEntries(scripts.initialize, VANILLA_PLAYER_INITIALIZE);
     const preAnimationMerge = mergeBaselineScriptEntries(scripts.pre_animation, VANILLA_PLAYER_PRE_ANIMATION);
     const existingVariables = isRecord(scripts.variables) ? scripts.variables : {};
@@ -185,6 +212,7 @@ export function guaranteePlayerBaselineWiring(input: {
         + [...existingRenderControllerIds].filter((id) => genericFallbackRenderControllerIds.has(id)).length;
     }
     let changed = !isRecord(description.animations) || renderControllersChanged
+      || materialsChanged || texturesChanged || geometryChanged || missingScriptSettings > 0
       || initializeMerge.changed || preAnimationMerge.changed || variablesChanged;
     scripts.initialize = initializeMerge.entries;
     scripts.pre_animation = preAnimationMerge.entries;
@@ -225,6 +253,9 @@ export function guaranteePlayerBaselineWiring(input: {
 
     if (!changed) continue;
     description.animations = animations;
+    description.materials = materials;
+    description.textures = textures;
+    description.geometry = geometry;
     description.render_controllers = nextRenderControllers;
     scripts.animate = animate;
     description.scripts = scripts;
@@ -237,6 +268,7 @@ export function guaranteePlayerBaselineWiring(input: {
       : `${report.documents.length} player client-entity document(s) carried the engine baseline: ` +
         `${report.aliasesRestored} alias(es) restored, ${report.animateEntriesRestored} scripts.animate entry/ies restored, ` +
         `${report.renderControllersRestored} vanilla render-controller binding(s) restored or generic fallback(s) removed, ` +
+        `${report.baselineFieldsRestored} vanilla material/texture/geometry/script setting(s) restored, ` +
         `${report.danglingEntries.length} activation entry/ies still address no definition (reported, not replaced).`;
   log(`[PLAYER:GUARD] ${report.summary}`);
   if (report.documents.length > 1) {
