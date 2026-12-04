@@ -200,7 +200,8 @@ export function synthesizePlayerAnimationController(options: {
   const planned: PlannedState[] = [];
 
   for (const trigger of ordered) {
-    const gate = trigger.perspective === 'first' ? 'query.is_first_person' : '!query.is_first_person';
+    // Use the player-entity variable established by the vanilla baseline, not a query evaluated in an arbitrary animation context.
+    const gate = trigger.perspective === 'first' ? 'variable.is_first_person' : '!variable.is_first_person';
     // The state condition runs inside the player client entity, so it is validated in that exact
     // context before it is written: an expression the context cannot evaluate would make the whole
     // controller inert in game with no error line.
