@@ -59,6 +59,9 @@ function numericChannelEntries(channel: unknown): Array<{ time: number; value: u
 }
 
 function sampleVectorChannel(channel: unknown, time: number, fallback: NumericVector): NumericVector | null {
+  // A missing Bedrock channel means the bone stays at its neutral transform. Do not
+  // interpret an absent position/rotation track as a malformed keyframe.
+  if (channel === undefined || channel === null) return fallback;
   const entries = numericChannelEntries(channel).map((entry) => ({
     time: entry.time,
     pre: numericVector(isPlainObject(entry.value) ? entry.value.pre ?? entry.value.vector ?? entry.value.post ?? entry.value.value : entry.value),
