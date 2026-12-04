@@ -2678,8 +2678,15 @@ export async function convertJavaToBedrockAddon(
 
   const hasPlayerAnimationOutput =
     expectedPlayerClipIds.length > 0 || (remake.playerEntityWiring?.clipsRegistered ?? 0) > 0;
+  const expectedControllerDrivenClips = remake.playerEntityWiring?.controllerDrivenClips ?? [];
+  const missingControllerDrivenClips = expectedControllerDrivenClips.filter((clipId) =>
+    !finalPlayerWiringEnforcement.controllerClipsReachable.includes(clipId),
+  );
   const playerExportFailures = hasPlayerAnimationOutput
     ? [
+        ...(missingControllerDrivenClips.length > 0
+          ? [`${missingControllerDrivenClips.length} player clip(s) were reported as controller-activated but have no reachable, perspective-gated state: ${missingControllerDrivenClips.slice(0, 8).join(', ')}.`]
+          : []),
         ...(playerBaselineGuard.documents.length === 0
           ? ['Player animations were discovered but the exported resource pack has no minecraft:player client entity.']
           : []),
@@ -2887,7 +2894,13 @@ export async function convertJavaToBedrockAddon(
     const wiringMutatedArchive = entityPaths.some((entryPath) =>
       wiringProbe[entryPath] !== packageResourceFiles[entryPath],
     );
+    const archiveMissingControllerClips = expectedControllerDrivenClips.filter((clipId) =>
+      !archiveWiring.controllerClipsReachable.includes(clipId),
+    );
     const archivePlayerFailures = [
+      ...(archiveMissingControllerClips.length > 0
+        ? [`${archiveMissingControllerClips.length} reported controller-driven player clip(s) are not reachable in the embedded resource pack: ${archiveMissingControllerClips.slice(0, 8).join(', ')}.`]
+        : []),
       ...(archiveBaseline.documents.length === 0
         ? ['The embedded resource pack has no minecraft:player entity.']
         : []),
