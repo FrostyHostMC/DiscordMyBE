@@ -4,6 +4,7 @@ import { translateMolangExpression } from '@/utils/molangCompatibility';
 import {
   ENGINE_PROVIDED_MOLANG_VARIABLES,
   VANILLA_PLAYER_ANIMATIONS,
+  VANILLA_PLAYER_RENDER_CONTROLLER_IDS,
   findPlayerClientEntityPath,
 } from '@/utils/vanillaPlayerBaseline';
 
@@ -77,7 +78,9 @@ export interface PlayerWiringEnforcementReport {
  */
 const VANILLA_PLAYER_RENDER_CONTROLLERS = new Set([
   'controller.render.player.first_person',
+  'controller.render.player.first_person_spectator',
   'controller.render.player.third_person',
+  'controller.render.player.third_person_spectator',
   'controller.render.player.cape',
   'controller.render.player.armor',
   'controller.render.player.map',
@@ -291,8 +294,10 @@ export function enforcePlayerWiring(input: {
     report.blocking.push('The vanilla player root animation controller is not activated by scripts.animate.');
   }
   const renderControllerRefsAtEntry = collectRenderControllerRefs(description.render_controllers);
-  if (!renderControllerRefsAtEntry.includes('controller.render.player.first_person')) {
-    report.blocking.push('The vanilla first-person render controller is not bound to minecraft:player.');
+  const missingVanillaRenderControllers = [...VANILLA_PLAYER_RENDER_CONTROLLER_IDS]
+    .filter((identifier) => !renderControllerRefsAtEntry.includes(identifier));
+  if (missingVanillaRenderControllers.length > 0) {
+    report.blocking.push(`The vanilla player render baseline is incomplete: ${missingVanillaRenderControllers.join(', ')}.`);
   }
   const declaredPlayerVariables = collectVariableDefinitions(description);
   const usedShortNames = new Set(Object.keys(animations));
