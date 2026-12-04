@@ -397,18 +397,19 @@ try {
       'animation.fixture.pal_walk': 'animation.player.player.pal_walk',
     },
   });
-  if (palResult.controllers.length !== 1 || palResult.controllers[0].ownerId !== 'player') {
+  const palControllerResult = palResult.controllers.find((controller) => controller.sourceClass === 'fixture.PalController');
+  if (!palControllerResult || palControllerResult.ownerId !== 'player') {
     throw new Error('PAL registerFactory lambda was not reconstructed as a player controller: ' + JSON.stringify(palResult.analysis));
   }
-  const palGraph = JSON.parse(palResult.controllers[0].json)
-    .animation_controllers[palResult.controllers[0].controllerId];
+  const palGraph = JSON.parse(palControllerResult.json)
+    .animation_controllers[palControllerResult.controllerId];
   const palDefaultTransitions = palGraph.states.default.transitions;
   const palConditions = palDefaultTransitions.map((entry) => Object.values(entry)[0]);
   const palWalkCondition = palConditions.find((condition) => String(condition).includes('math.abs(query.position_delta(0))'));
   const palFirstPersonCondition = palConditions.find((condition) => String(condition).includes('query.is_first_person'));
   if (!palWalkCondition || !String(palWalkCondition).includes('> 0.015') ||
       !palFirstPersonCondition || !palGraph.states.state_pal_walk || palGraph.states.state_pal_walk.animations?.[0] !== 'animation.player.player.pal_walk' ||
-      palResult.controllers[0].priority !== 1000 ||
+      palControllerResult.priority !== 1000 ||
       palResult.controllers[0].animationLoopOverrides?.['animation.player.player.pal_walk'] !== true ||
       Object.values(palGraph.states).some((state) => state.blend_transition !== undefined)) {
     throw new Error('PAL movement/first-person predicates or factory priority semantics were not preserved: ' + JSON.stringify(palGraph));
@@ -457,6 +458,98 @@ try {
       loopAliasIds,
       sourceLoop: loopAliasResult.clips[sharedClip].loop,
     }));
+  }
+
+  // PAL RawAnimation chains preserve play -> wait -> hold as separate Bedrock states.
+  const palChainRegistration = methodIR('registerPalChainLayer', [
+    ins(0, 'ldc', 0x12, string('demo:attack_chain')),
+    { ...ins(1, 'sipush', 0x11, undefined), operands: [200] },
+    ins(2, 'invokedynamic', 0xba, { index: 130, tag: 18, kind: 'InvokeDynamic', bootstrapMethod: { arguments: [{
+      index: 131, tag: 15, kind: 'MethodHandle',
+      reference: { index: 132, tag: 10, kind: 'Methodref', owner: 'fixture.PalChainController', name: 'lambda$palChainHandler$0', descriptor: '(Lcom/zigythebird/playeranimcore/animation/AnimationData;)V' },
+    }] } }),
+    ins(5, 'invokeinterface', 0xb9, { ...method('com.zigythebird.playeranim.api.PlayerAnimationFactory$FactoryHolder', 'registerFactory'), descriptor: '(Lnet/minecraft/resources/Identifier;ILcom/zigythebird/playeranim/api/PlayerAnimationFactory;)V' }),
+    ins(9, 'return', 0xb1),
+  ], [block(0, [0,1,2,5,9])], [method('com.zigythebird.playeranim.api.PlayerAnimationFactory$FactoryHolder', 'registerFactory')]);
+  const palChainHandler = methodIR('lambda$palChainHandler$0', [
+    ins(0, 'invokevirtual', 0xb6, method('com.zigythebird.playeranimcore.animation.AnimationData', 'isFirstPersonPass')),
+    ins(3, 'ifeq', 0x99, undefined, [20]),
+    ins(10, 'getstatic', 0xb2, { index: 140, tag: 9, kind: 'Fieldref', owner: 'fixture.PalChainController', name: 'PAL_CHAIN', descriptor: 'Lcom/zigythebird/playeranimcore/animation/RawAnimation;' }),
+    ins(11, 'return', 0xb1),
+    ins(20, 'ldc', 0x12, string('animation.fixture.pal_idle')),
+    ins(21, 'return', 0xb1),
+  ], [
+    block(0, [0,3], [20,10]),
+    block(10, [10,11], []),
+    block(20, [20,21], []),
+  ], [method('com.zigythebird.playeranimcore.animation.AnimationData', 'isFirstPersonPass')]);
+  palChainHandler.descriptor = '(Lcom/zigythebird/playeranimcore/animation/AnimationData;)V';
+  const palChainController = {
+    path: 'fixture/PalChainController.class', name: 'fixture.PalChainController',
+    superName: 'java.lang.Object', interfaces: [], access: 0x0001,
+    majorVersion: 61, minorVersion: 0,
+    fields: [
+      { name: 'MOD_ID', descriptor: 'Ljava/lang/String;', access: 0x0018, constant: { index: 160, tag: 8, kind: 'String', value: 'fixture' } },
+      { name: 'PAL_START_ID', descriptor: 'Lnet/minecraft/resources/Identifier;', access: 0x0008 },
+      { name: 'PAL_HOLD_ID', descriptor: 'Lnet/minecraft/resources/Identifier;', access: 0x0008 },
+      { name: 'PAL_CHAIN', descriptor: 'Lcom/zigythebird/playeranimcore/animation/RawAnimation;', access: 0x0008 },
+    ],
+    methods: [palChainRegistration, palChainHandler, methodIR('<clinit>', [
+      ins(0, 'getstatic', 0xb2, { index: 161, tag: 9, kind: 'Fieldref', owner: 'fixture.PalChainController', name: 'MOD_ID', descriptor: 'Ljava/lang/String;' }),
+      ins(3, 'ldc', 0x12, string('pal_attack_start')),
+      ins(4, 'invokestatic', 0xb8, method('net.minecraft.resources.Identifier', 'fromNamespaceAndPath')),
+      ins(7, 'putstatic', 0xb3, { index: 162, tag: 9, kind: 'Fieldref', owner: 'fixture.PalChainController', name: 'PAL_START_ID', descriptor: 'Lnet/minecraft/resources/Identifier;' }),
+      ins(10, 'getstatic', 0xb2, { index: 163, tag: 9, kind: 'Fieldref', owner: 'fixture.PalChainController', name: 'MOD_ID', descriptor: 'Ljava/lang/String;' }),
+      ins(13, 'ldc', 0x12, string('pal_attack_hold')),
+      ins(14, 'invokestatic', 0xb8, method('net.minecraft.resources.Identifier', 'fromNamespaceAndPath')),
+      ins(17, 'putstatic', 0xb3, { index: 164, tag: 9, kind: 'Fieldref', owner: 'fixture.PalChainController', name: 'PAL_HOLD_ID', descriptor: 'Lnet/minecraft/resources/Identifier;' }),
+      ins(20, 'invokestatic', 0xb8, method('com.zigythebird.playeranim.PlayerRawAnimationBuilder', 'begin')),
+      ins(23, 'getstatic', 0xb2, { index: 165, tag: 9, kind: 'Fieldref', owner: 'fixture.PalChainController', name: 'PAL_START_ID', descriptor: 'Lnet/minecraft/resources/Identifier;' }),
+      ins(26, 'invokevirtual', 0xb6, method('com.zigythebird.playeranim.PlayerRawAnimationBuilder', 'thenPlay')),
+      { ...ins(29, 'sipush', 0x11, undefined), operands: [4] },
+      ins(32, 'invokevirtual', 0xb6, method('com.zigythebird.playeranim.PlayerRawAnimationBuilder', 'thenWait')),
+      ins(35, 'getstatic', 0xb2, { index: 166, tag: 9, kind: 'Fieldref', owner: 'fixture.PalChainController', name: 'PAL_HOLD_ID', descriptor: 'Lnet/minecraft/resources/Identifier;' }),
+      ins(38, 'invokevirtual', 0xb6, method('com.zigythebird.playeranim.PlayerRawAnimationBuilder', 'thenPlayAndHold')),
+      ins(41, 'invokevirtual', 0xb6, method('com.zigythebird.playeranim.PlayerRawAnimationBuilder', 'build')),
+      ins(44, 'putstatic', 0xb3, { index: 167, tag: 9, kind: 'Fieldref', owner: 'fixture.PalChainController', name: 'PAL_CHAIN', descriptor: 'Lcom/zigythebird/playeranimcore/animation/RawAnimation;' }),
+      ins(47, 'return', 0xb1),
+    ], [block(0, [0,3,4,7,10,13,14,17,20,23,26,29,32,35,38,41,44,47])])],
+    references: [], bootstrapMethods: [], decodeWarnings: [],
+  };
+  const palChainResult = synthesizeAnimationControllersFromBytecode(['player'], {
+    bytecodeClasses: [palChainController],
+    playerClassNames: ['fixture.PalChainController'],
+    animationIds: [
+      'animation.fixture.pal_attack_start',
+      'animation.fixture.pal_attack_hold',
+      'animation.fixture.pal_idle',
+    ],
+    animationLoopModes: {
+      'animation.fixture.pal_attack_start': false,
+      'animation.fixture.pal_attack_hold': false,
+    },
+  });
+  const palChainSynth = palChainResult.controllers.find((controller) => controller.sourceClass === 'fixture.PalChainController');
+  if (!palChainSynth) throw new Error('PAL RawAnimation play/wait/hold chain was not reconstructed.');
+  const palChainGraph = JSON.parse(palChainSynth.json)
+    .animation_controllers[palChainSynth.controllerId];
+  const chainStartState = Object.values(palChainGraph.states).find((state) =>
+    state.animations?.includes('animation.fixture.pal_attack_start'),
+  );
+  const chainWaitStateName = Object.keys(palChainGraph.states).find((name) =>
+    name.includes('stage_2') && palChainGraph.states[name].on_entry,
+  );
+  const chainWaitState = chainWaitStateName ? palChainGraph.states[chainWaitStateName] : undefined;
+  const chainHoldState = Object.values(palChainGraph.states).find((state) =>
+    state.animations?.includes('animation.fixture.pal_attack_hold'),
+  );
+  if (!chainStartState?.transitions?.some((transition) =>
+        Object.values(transition).includes('query.any_animation_finished')) ||
+      !chainWaitState?.on_entry?.some((entry) => String(entry).includes('query.life_time')) ||
+      !chainWaitState?.transitions?.some((transition) => String(Object.values(transition)[0]).includes('>= 0.200')) ||
+      !chainHoldState?.transitions?.some((transition) => Object.keys(transition).includes('default')) ||
+      palChainSynth.animationLoopOverrides?.['animation.fixture.pal_attack_hold'] !== 'hold_on_last_frame') {
+    throw new Error('PAL RawAnimation chain stages, wait timing, or hold semantics were not preserved: ' + JSON.stringify(palChainGraph));
   }
 
   const orderedPalLayers = orderPlayerAnimationControllerIds(

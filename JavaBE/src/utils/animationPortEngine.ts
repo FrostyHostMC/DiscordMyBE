@@ -839,6 +839,10 @@ export function portMobAndPlayerAnimations(
     sourceClipIdToExportedClipId: Object.fromEntries(
       Object.entries(playerRigBridge.sourceClipIdByPlayerClipId).map(([playerClipId, sourceClipId]) => [sourceClipId, playerClipId]),
     ),
+    animationLoopModes: Object.fromEntries(Object.entries(playerRigBridge.clips).map(([clipId, clip]) => [
+      clipId,
+      clip.loop === true ? true : clip.loop === 'hold_on_last_frame' ? 'hold_on_last_frame' : false,
+    ])),
     bytecodeClasses: controllerSignals?.bytecodeClasses,
     entityClasses: controllerSignals?.entityClasses,
     playerClassNames: playerEvidence.playerModelClasses,
