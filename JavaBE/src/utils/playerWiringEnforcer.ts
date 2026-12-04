@@ -108,13 +108,13 @@ function collectVariableDefinitions(description: Record<string, unknown>): Set<s
   const names = new Set<string>(ENGINE_PROVIDED_MOLANG_VARIABLES);
   const scripts = isRecord(description.scripts) ? description.scripts : {};
   const declared = isRecord(scripts.variables) ? Object.keys(scripts.variables) : [];
-  for (const key of declared) names.add(key.replace(/^variable\\./, ''));
+  for (const key of declared) names.add(key.replace(/^variable\./, ''));
   for (const field of ['initialize', 'pre_animation']) {
     const raw = scripts[field];
     const statements = Array.isArray(raw) ? raw : typeof raw === 'string' ? [raw] : [];
     for (const statement of statements) {
       if (typeof statement !== 'string') continue;
-      for (const match of statement.matchAll(/\\b(?:variable|v)\\.([a-zA-Z0-9_]+)\\s*=(?!=)/g)) {
+      for (const match of statement.matchAll(/\b(?:variable|v)\.([a-zA-Z0-9_]+)\s*=(?!=)/g)) {
         names.add(String(match[1]));
       }
     }
@@ -411,9 +411,9 @@ export function enforcePlayerWiring(input: {
           continue;
         }
         const lower = condition.toLowerCase();
-        const nextPerspective = /!\\s*(?:variable|query)\\.is_first_person/.test(lower)
+        const nextPerspective = /!\s*(?:variable|query)\.is_first_person/.test(lower)
           ? 'third'
-          : /(?:variable|query)\\.is_first_person/.test(lower)
+          : /(?:variable|query)\.is_first_person/.test(lower)
             ? 'first'
             : current.perspective;
         queue.push({ state: target, perspective: nextPerspective });
@@ -431,13 +431,13 @@ export function enforcePlayerWiring(input: {
         }
       }
       const stateVariables = isRecord(state) && isRecord(state.variables) ? Object.keys(state.variables) : [];
-      const stateDefined = new Set([...declaredPlayerVariables, ...stateVariables.map((key) => key.replace(/^variable\\./, ''))]);
+      const stateDefined = new Set([...declaredPlayerVariables, ...stateVariables.map((key) => key.replace(/^variable\./, ''))]);
       for (const expression of collectStrings(state)) {
         const translated = translateMolangExpression(expression, 'controller');
         for (const unresolved of translated.unresolved) {
           report.molangUnresolved.push(`${controllerId} state "${stateName}": ${unresolved.query} — ${unresolved.reason}`);
         }
-        for (const match of expression.matchAll(/\\bvariable\\.([a-zA-Z0-9_]+)/g)) {
+        for (const match of expression.matchAll(/\bvariable\.([a-zA-Z0-9_]+)/g)) {
           const variable = String(match[1]);
           if (!stateDefined.has(variable)) {
             report.molangUnresolved.push(`${controllerId} state "${stateName}": variable.${variable} is read but has no player-entity, controller-state, or verified engine declaration.`);
