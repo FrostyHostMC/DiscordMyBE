@@ -191,7 +191,7 @@ export function buildPlayerAnimationPort(options: {
   const scriptActions = (offhand.script ? 2 : 0) + runtimeTriggers.actions;
   const notes = [...viewModels.notes, ...offhand.notes, rigInjection.note, ...runtimeTriggers.notes, ...customPivots.warnings];
   const summary = [
-    `${Object.keys(options.clips).length} player clip(s) inspected; ${viewModels.armClips.length} first-person arm track(s), ${viewModels.bodyClips.length} third-person body track(s)`,
+    `${Object.keys(options.clips).length} player clip(s) inspected; ${viewModels.armClips.length} arm-only clip(s) (first-person only with explicit safe view-model evidence), ${viewModels.bodyClips.length} body track(s)`,
     `${gatedClips} clip(s) carry a translated trigger`,
     'all emitted player tracks are retargeted onto the native Bedrock player skeleton; unsupported custom joints are explicitly approximated or reported',
     offhand.offhandClips.length > 0
