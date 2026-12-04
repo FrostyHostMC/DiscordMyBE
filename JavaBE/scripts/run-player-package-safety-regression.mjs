@@ -162,6 +162,9 @@ try {
   });
   assert.equal(valid.blocking.length, 0,
     `valid baseline/controller fixture should pass: ${valid.blocking.join(' | ')}`);
+  assert.ok(valid.controllerClipsReachable.includes('animation.fixture.walk')
+    && valid.controllerClipsReachable.includes('animation.fixture.hand'),
+  'the final wiring audit must report both controller-driven clips as reachable from the initial state');
 
   const unsafeController = structuredClone(controller);
   unsafeController.states.base.transitions = [
