@@ -31,6 +31,7 @@ try {
   const { autoConfigureExperimentsForMod } = await server.ssrLoadModule('/src/utils/bedrockCapabilityQuery.ts');
   const { convertJavaToBedrockAddon } = await server.ssrLoadModule('/src/utils/bedrockGenerator.ts');
   const { translatePlayerTriggers } = await server.ssrLoadModule('/src/utils/playerAnimationTriggers.ts');
+  const { synthesizePlayerAnimationController } = await server.ssrLoadModule('/src/utils/playerAnimationController.ts');
   const { translateJavaAnimationSet } = await server.ssrLoadModule('/src/utils/animationTranslator.ts');
   const { applyEntityAnimationEngine } = await server.ssrLoadModule('/src/utils/entityAnimationEngine.ts');
   const { bindMobParity } = await server.ssrLoadModule('/src/utils/mobParityBinder.ts');
@@ -164,6 +165,86 @@ try {
     assert.ok(renderControllerRegistry.metrics.renderControllersUnresolved.includes('controller.render.player.cape'),
       'the registry must not treat a nonexistent player cape controller as a vanilla engine resource');
   }
+
+  // Player controller edge-trigger regression: completed one-shots must not restart while
+  // their source condition remains true; shared-condition variants run once, and loop/hold clips
+  // remain active until their condition clears.
+  const controllerFixtureClip = (loop, length = 0.4) => ({
+    loop,
+    animation_length: length,
+    bones: { right_arm: { rotation: { '0': [0, 0, 0], '0.4': [20, 0, 0] } } },
+  });
+  const controllerFixtureTrigger = (clipId, concept, condition) => ({
+    clipId,
+    shortName: clipId.split('.').pop(),
+    concept,
+    condition,
+    javaEvidence: 'synthetic controller regression fixture',
+    status: 'mapped',
+    scriptDriven: false,
+    perspective: 'third',
+    note: 'synthetic fixture',
+  });
+  const controllerFixture = synthesizePlayerAnimationController({
+    modId: 'controller_state_regression',
+    clips: {
+      'animation.fixture.attack_once': controllerFixtureClip(false),
+      'animation.fixture.combo_a': controllerFixtureClip(false),
+      'animation.fixture.combo_b': controllerFixtureClip(false),
+      'animation.fixture.locomotion_loop': controllerFixtureClip(true),
+      'animation.fixture.held_pose': controllerFixtureClip('hold_on_last_frame'),
+    },
+    triggers: [
+      controllerFixtureTrigger('animation.fixture.attack_once', 'attacking', 'query.is_using_item'),
+      controllerFixtureTrigger('animation.fixture.combo_a', 'attacking', 'query.is_sneaking'),
+      controllerFixtureTrigger('animation.fixture.combo_b', 'attacking', 'query.is_sneaking'),
+      controllerFixtureTrigger('animation.fixture.locomotion_loop', 'moving', 'query.is_sprinting'),
+      controllerFixtureTrigger('animation.fixture.held_pose', 'using-item', 'query.is_riding'),
+    ],
+  });
+  const controllerFixtureDoc = JSON.parse(Object.values(controllerFixture.files)[0] ?? '{}');
+  const controllerFixtureDefinition = Object.values(controllerFixtureDoc.animation_controllers ?? {})[0];
+  const controllerFixtureStates = controllerFixtureDefinition?.states ?? {};
+  const findFixtureState = (clipId) => Object.entries(controllerFixtureStates)
+    .find(([, state]) => Array.isArray(state.animations) && state.animations.includes(clipId));
+  const attackOnceState = findFixtureState('animation.fixture.attack_once');
+  const comboAState = findFixtureState('animation.fixture.combo_a');
+  const comboBState = findFixtureState('animation.fixture.combo_b');
+  const locomotionState = findFixtureState('animation.fixture.locomotion_loop');
+  const heldPoseState = findFixtureState('animation.fixture.held_pose');
+  const attackReleaseTarget = attackOnceState?.[1]?.transitions?.find((transition) =>
+    Object.keys(transition).some((key) => key.startsWith('await_release_')),
+  );
+  const attackReleaseKey = attackReleaseTarget ? Object.keys(attackReleaseTarget).find((key) => key.startsWith('await_release_')) : null;
+  const attackReleaseState = attackReleaseKey ? controllerFixtureStates[attackReleaseKey] : null;
+  const comboATarget = comboAState?.[1]?.transitions?.find((transition) =>
+    Object.keys(transition).includes(comboBState?.[0]),
+  );
+  const comboBRelease = comboBState?.[1]?.transitions?.find((transition) =>
+    Object.keys(transition).some((key) => key.startsWith('await_release_')),
+  );
+  const controllerStateRegression = {
+    oneShotWaitsForConditionRelease: Boolean(attackReleaseState)
+      && !attackOnceState?.[1]?.transitions?.some((transition) =>
+        Object.keys(transition).includes('base') && String(transition.base).includes('any_animation_finished')),
+    releaseStateIsSilentAndWaitsForFalseCondition: Boolean(attackReleaseState)
+      && !Array.isArray(attackReleaseState.animations)
+      && attackReleaseState.transitions?.some((transition) =>
+        Object.keys(transition).includes('base') && String(transition.base).includes('!')),
+    sharedConditionVariantsAdvanceOnceWithoutCycling: Boolean(comboATarget && comboBRelease)
+      && !comboBState?.[1]?.transitions?.some((transition) =>
+        Object.keys(transition).includes(comboAState?.[0])),
+    loopingClipDoesNotUseOneShotCompletion: Boolean(locomotionState)
+      && !locomotionState[1].transitions?.some((transition) =>
+        String(Object.values(transition)[0] ?? '').includes('any_animation_finished')),
+    heldPoseWaitsForConditionRelease: Boolean(heldPoseState)
+      && !heldPoseState[1].transitions?.some((transition) =>
+        String(Object.values(transition)[0] ?? '').includes('any_animation_finished'))
+      && heldPoseState[1].transitions?.some((transition) =>
+        Object.keys(transition).includes('base') && String(transition.base).includes('!')),
+  };
+  assert.ok(Object.values(controllerStateRegression).every(Boolean),
+    'player animation controller must latch one-shots, sequence variants once, and preserve loop/hold modes');
 
   setPlayableMode(false);
   const regressionSuiteReport = await runRegressionSuite({
@@ -346,6 +427,9 @@ try {
   const javaRunningTrigger = triggers?.triggers.find((trigger) => trigger.sourceClipId === 'running');
   const sourceRunningDefinition = Object.values(result.playerSourceClipIdByPlayerClipId ?? {}).includes('animation.running');
   const assertions = [
+    { id: 'player-controller-one-shot-release-latch', expected: true, actual: controllerStateRegression.oneShotWaitsForConditionRelease && controllerStateRegression.releaseStateIsSilentAndWaitsForFalseCondition, passed: controllerStateRegression.oneShotWaitsForConditionRelease && controllerStateRegression.releaseStateIsSilentAndWaitsForFalseCondition },
+    { id: 'player-controller-shared-condition-variants-do-not-cycle', expected: true, actual: controllerStateRegression.sharedConditionVariantsAdvanceOnceWithoutCycling, passed: controllerStateRegression.sharedConditionVariantsAdvanceOnceWithoutCycling },
+    { id: 'player-controller-loop-and-held-pose-modes-remain-distinct', expected: true, actual: controllerStateRegression.loopingClipDoesNotUseOneShotCompletion && controllerStateRegression.heldPoseWaitsForConditionRelease, passed: controllerStateRegression.loopingClipDoesNotUseOneShotCompletion && controllerStateRegression.heldPoseWaitsForConditionRelease },
     { id: 'animation-sound-and-particle-event-locators-preserved', expected: true, actual: eventMetadataPreserved, passed: eventMetadataPreserved },
     { id: 'unsupported-animation-event-fields-reported-not-silently-dropped', expected: true, actual: eventLossReported, passed: eventLossReported },
     { id: 'unrelated-java-api-hit-does-not-activate-a-clip', expected: 'unresolved', actual: unrelatedTrigger?.status ?? 'missing', passed: unrelatedTrigger?.status === 'unresolved' && !unrelatedTrigger.condition },

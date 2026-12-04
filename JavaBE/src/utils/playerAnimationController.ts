@@ -78,8 +78,10 @@ interface PlannedState {
   clipId: string;
   condition: string;
   duration: number | null;
-  /** True when the source clip declares itself as a one-shot pose. */
+  /** Bedrock defaults loop to false when the property is omitted. */
   loopOnce: boolean;
+  /** A held final pose remains active until its source condition clears. */
+  holdOnLastFrame: boolean;
 }
 
 export function synthesizePlayerAnimationController(options: {
@@ -217,12 +219,14 @@ export function synthesizePlayerAnimationController(options: {
     const condition = `(${translation.expression}) && (${gate})`;
     const clip = options.clips[trigger.clipId];
     const declared = Number(clip?.animation_length ?? 0);
+    const loopMode = options.clips[trigger.clipId]?.loop;
     const state: PlannedState = {
       key: `ported_${planned.length + 1}`,
       clipId: trigger.clipId,
       condition,
       duration: Number.isFinite(declared) && declared > 0 ? declared : null,
-      loopOnce: options.clips[trigger.clipId]?.loop === false || options.clips[trigger.clipId]?.loop === 'hold_on_last_frame',
+      loopOnce: loopMode !== true && loopMode !== 'hold_on_last_frame',
+      holdOnLastFrame: loopMode === 'hold_on_last_frame',
     };
     planned.push(state);
     const group = conditionGroups.get(condition) ?? [];
@@ -259,36 +263,61 @@ export function synthesizePlayerAnimationController(options: {
   states.base = {
     transitions: orderedGroups.map((group) => ({ [group[0].key]: group[0].condition })),
   };
-  for (const group of orderedGroups) {
+  for (let groupIndex = 0; groupIndex < orderedGroups.length; groupIndex += 1) {
+    const group = orderedGroups[groupIndex];
+    const releaseKey = `await_release_${groupIndex + 1}`;
+    let releaseStateRequired = false;
     group.forEach((state, index) => {
       // A higher-priority action must be able to interrupt a lower-priority locomotion state.
       // Bedrock evaluates transition entries in order, so higher-priority conditions come first.
       const transitions: Array<Record<string, string>> = [];
-      for (let higherIndex = 0; higherIndex < orderedGroups.indexOf(group); higherIndex += 1) {
+      for (let higherIndex = 0; higherIndex < groupIndex; higherIndex += 1) {
         const higher = orderedGroups[higherIndex][0];
         transitions.push({ [higher.key]: higher.condition });
       }
+      // Leaving the source condition always releases the ported state, even if the clip has not
+      // reached its final keyframe yet.
       transitions.push({ base: `!(${state.condition})` });
-      const next = group[(index + 1) % group.length];
-      if (group.length > 1) {
-        // Multiple source clips can legitimately share a coarse Bedrock query (e.g. several
-        // attack variants). Keep every clip in the controller and cycle only after the current
-        // clip has completed; no clip is silently discarded at an arbitrary state-count limit.
-        const completion = state.loopOnce
-          ? 'query.any_animation_finished'
-          : state.duration !== null
-            ? `query.anim_time >= ${state.duration.toFixed(3)}`
-            : 'query.any_animation_finished';
+
+      const next = group[index + 1];
+      const canAdvanceByTime = state.duration !== null && !state.holdOnLastFrame;
+      const completion = state.loopOnce
+        ? 'query.any_animation_finished'
+        : canAdvanceByTime
+          ? `query.anim_time >= ${state.duration!.toFixed(3)}`
+          : null;
+
+      if (next && completion) {
+        // Same-condition variants are played once in deterministic source-priority order. They
+        // no longer wrap back to the first clip while the coarse Bedrock condition stays true.
         transitions.push({ [next.key]: completion });
-      } else if (state.loopOnce && state.duration !== null) {
-        transitions.push({ base: 'query.any_animation_finished' });
+      } else if (!next && completion) {
+        // Latch a completed one-shot until its source condition falls. Returning straight to
+        // base here would immediately replay it on the next frame while the condition is still true.
+        transitions.push({ [releaseKey]: completion });
+        releaseStateRequired = true;
+      } else if (next && !completion) {
+        sharedConditions.push(
+          `${state.clipId} shares a condition with ${next.clipId}, but its looping/held source clip has no safe completion boundary; the controller keeps the first clip active instead of guessing a transition time.`,
+        );
       }
+
       states[state.key] = {
         animations: [state.clipId],
         blend_transition: 0.2,
         transitions,
       };
     });
+
+    if (releaseStateRequired) {
+      const releaseTransitions: Array<Record<string, string>> = [];
+      for (let higherIndex = 0; higherIndex < groupIndex; higherIndex += 1) {
+        const higher = orderedGroups[higherIndex][0];
+        releaseTransitions.push({ [higher.key]: higher.condition });
+      }
+      releaseTransitions.push({ base: `!(${group[0].condition})` });
+      states[releaseKey] = { transitions: releaseTransitions };
+    }
   }
 
   const namespace = safeFileId(options.modId) || 'aippy';
@@ -310,9 +339,9 @@ export function synthesizePlayerAnimationController(options: {
 
   const drivenClips = planned.map((state) => state.clipId);
   const note =
-    `${controllerId} generated with ${planned.length} state(s) across ${orderedGroups.length} activation group(s), retaining every translated clip and rotating through same-condition variants, ` +
+    `${controllerId} generated with ${planned.length} clip state(s) across ${orderedGroups.length} activation group(s), sequencing same-condition variants once per activation and latching completed one-shots until release, ` +
     `declared after the vanilla root controller so an active ported state answers last and wins while vanilla keeps driving otherwise. ` +
-    `${drivenClips.length} clip(s) are activated through the controller, ${clipsLeftInAnimate.length} stay on the plain animate path, ` +
+    `${drivenClips.length} clip(s) are activated through the controller, ${clipsLeftInAnimate.length} stay on the plain animate path; completed one-shots latch until their source condition clears, ` +
     `${conditionRepairs.length} condition(s) were translated for the player context, ${unresolved.length} could not be expressed, ` +
     `${sharedConditions.length} share a condition with another clip. Live playback still requires a Bedrock client test.`;
 
