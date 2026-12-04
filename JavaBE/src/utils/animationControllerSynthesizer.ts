@@ -491,15 +491,15 @@ function branchConditionForSuccessor(method: JvmMethodIR, blockStart: number, su
   const predicate = predicateForBlock(method, blockStart);
   if (!predicate) return null;
   const taken = branch.branchTargets.includes(successor);
-  if (branch.opcode === 0x99 || branch.opcode === 0xc6) return taken ? '!' + predicate : predicate;
-  if (branch.opcode === 0x9a || branch.opcode === 0xc7) return taken ? predicate : '!' + predicate;
+  if (branch.opcode === 0x99 || branch.opcode === 0xc6) return taken ? invertCondition(predicate) : predicate;
+  if (branch.opcode === 0x9a || branch.opcode === 0xc7) return taken ? predicate : invertCondition(predicate);
   if (branch.opcode === 0x9f || branch.opcode === 0xa0) {
     const index = method.instructions.findIndex((instruction) => instruction.offset === branch.offset);
     const previous = index > 0 ? method.instructions[index - 1] : undefined;
     const comparesWithZero = previous?.opcode === 0x03 ||
       ((previous?.opcode === 0x10 || previous?.opcode === 0x11) && previous.operands[0] === 0);
     if (!comparesWithZero) return null;
-    return branch.opcode === 0xa0 ? (taken ? predicate : '!' + predicate) : (taken ? '!' + predicate : predicate);
+    return branch.opcode === 0xa0 ? (taken ? predicate : invertCondition(predicate)) : (taken ? invertCondition(predicate) : predicate);
   }
   return null;
 }
@@ -784,7 +784,10 @@ function recoverTransitions(
 }
 
 function invertCondition(condition: string): string {
-  return condition.startsWith('!') ? condition.slice(1) : '!' + condition;
+  const value = condition.trim();
+  if (value.startsWith('!(') && value.endsWith(')')) return value.slice(2, -1);
+  if (value.startsWith('!') && !value.includes('&&') && !value.includes('||')) return value.slice(1);
+  return `!(${value})`;
 }
 
 /**

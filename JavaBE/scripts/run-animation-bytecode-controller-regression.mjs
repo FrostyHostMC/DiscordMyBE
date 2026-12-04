@@ -409,9 +409,9 @@ try {
   }
   const palDefaultTransitions = palGraph.states.default.transitions;
   const palConditions = palDefaultTransitions.map((entry) => Object.values(entry)[0]);
-  const palWalkCondition = palConditions.find((condition) => String(condition).includes('math.abs(query.position_delta(0))'));
+  const palWalkCondition = palConditions.find((condition) => String(condition).includes('query.modified_move_speed > 0.015'));
   const palFirstPersonCondition = palConditions.find((condition) => String(condition).includes('query.is_first_person'));
-  if (!palWalkCondition || !String(palWalkCondition).includes('> 0.015') ||
+  if (!palWalkCondition || !String(palWalkCondition).includes('> 0.015') || palGraphJson.includes('!query.modified_move_speed >') ||
       !palFirstPersonCondition || !palGraph.states.state_pal_walk || palGraph.states.state_pal_walk.animations?.[0] !== 'animation.player.player.pal_walk' ||
       palControllerResult.priority !== 1000 ||
       palControllerResult.animationLoopOverrides?.['animation.player.player.pal_walk'] !== true ||
