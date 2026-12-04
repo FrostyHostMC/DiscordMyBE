@@ -326,7 +326,74 @@ try {
     }
   }
 
-  console.log('[PASS] JVM enum states and multiple lambda-driven GeckoLib controllers preserve branch guards, exact clip bindings, unique identity, transition timing, and player ownership.');
+  // PAL registers a player AnimationController through registerFactory(id, priority, factory).
+  // Its priority is an ordering value, not a transition duration. The state handler receives
+  // AnimationData, whose isMoving threshold is exactly 0.015F and whose first-person pass is
+  // explicitly exposed by the library.
+  const palLayerRegistration = methodIR('registerPalLayer', [
+    ins(0, 'ldc', 0x12, string('demo:locomotion')),
+    ins(1, 'sipush', 0x11, undefined),
+    { ...ins(2, 'invokedynamic', 0xba, { index: 30, tag: 18, kind: 'InvokeDynamic', bootstrapMethod: { arguments: [{
+      index: 31, tag: 15, kind: 'MethodHandle',
+      reference: { index: 32, tag: 10, kind: 'Methodref', owner: 'fixture.PalController', name: 'lambda$palHandler$0', descriptor: '(Lcom/zigythebird/playeranimcore/animation/AnimationData;)V' },
+    }] } }), operands: [1000] },
+    ins(5, 'invokeinterface', 0xb9, { ...method('com.zigythebird.playeranim.api.PlayerAnimationFactory$FactoryHolder', 'registerFactory'), descriptor: '(Lnet/minecraft/resources/Identifier;ILcom/zigythebird/playeranim/api/PlayerAnimationFactory;)V' }),
+    ins(9, 'return', 0xb1),
+  ], [block(0, [0,1,2,5,9])], [method('com.zigythebird.playeranim.api.PlayerAnimationFactory$FactoryHolder', 'registerFactory')]);
+  const palHandler = methodIR('lambda$palHandler$0', [
+    ins(0, 'invokevirtual', 0xb6, method('com.zigythebird.playeranimcore.animation.AnimationData', 'isMoving')),
+    ins(3, 'ifeq', 0x99, undefined, [20]),
+    ins(10, 'ldc', 0x12, string('animation.fixture.pal_walk')),
+    ins(11, 'return', 0xb1),
+    ins(20, 'invokevirtual', 0xb6, method('com.zigythebird.playeranimcore.animation.AnimationData', 'isFirstPersonPass')),
+    ins(23, 'ifeq', 0x99, undefined, [50]),
+    ins(30, 'ldc', 0x12, string('animation.fixture.pal_first_person')),
+    ins(31, 'return', 0xb1),
+    ins(50, 'ldc', 0x12, string('animation.fixture.pal_idle')),
+    ins(51, 'return', 0xb1),
+  ], [
+    block(0, [0,3], [20,10]),
+    block(10, [10,11], []),
+    block(20, [20,23], [50,30]),
+    block(30, [30,31], []),
+    block(50, [50,51], []),
+  ], [
+    method('com.zigythebird.playeranimcore.animation.AnimationData', 'isMoving'),
+    method('com.zigythebird.playeranimcore.animation.AnimationData', 'isFirstPersonPass'),
+  ]);
+  palHandler.descriptor = '(Lcom/zigythebird/playeranimcore/animation/AnimationData;)V';
+  const palController = {
+    path: 'fixture/PalController.class', name: 'fixture.PalController',
+    superName: 'java.lang.Object', interfaces: [], access: 0x0001,
+    majorVersion: 61, minorVersion: 0, fields: [],
+    methods: [palLayerRegistration, palHandler],
+    references: [], bootstrapMethods: [], decodeWarnings: [],
+  };
+  const palResult = synthesizeAnimationControllersFromBytecode(['player'], {
+    bytecodeClasses: [palController],
+    playerClassNames: ['fixture.PalController'],
+    animationIds: [
+      'animation.fixture.pal_walk',
+      'animation.fixture.pal_first_person',
+      'animation.fixture.pal_idle',
+    ],
+  });
+  if (palResult.controllers.length !== 1 || palResult.controllers[0].ownerId !== 'player') {
+    throw new Error('PAL registerFactory lambda was not reconstructed as a player controller: ' + JSON.stringify(palResult.analysis));
+  }
+  const palGraph = JSON.parse(palResult.controllers[0].json)
+    .animation_controllers[palResult.controllers[0].controllerId];
+  const palDefaultTransitions = palGraph.states.default.transitions;
+  const palConditions = palDefaultTransitions.map((entry) => Object.values(entry)[0]);
+  const palWalkCondition = palConditions.find((condition) => String(condition).includes('math.abs(query.position_delta(0))'));
+  const palFirstPersonCondition = palConditions.find((condition) => String(condition).includes('query.is_first_person'));
+  if (!palWalkCondition || !String(palWalkCondition).includes('> 0.015') ||
+      !palFirstPersonCondition || !palGraph.states.state_pal_walk ||
+      Object.values(palGraph.states).some((state) => state.blend_transition !== undefined)) {
+    throw new Error('PAL movement/first-person predicates or factory priority semantics were not preserved: ' + JSON.stringify(palGraph));
+  }
+
+  console.log('[PASS] JVM enum states, GeckoLib lambdas, and PAL factory handlers preserve branch guards, exact clip bindings, unique identity, transition timing, and player ownership.');
 } finally {
   await server.close();
 }

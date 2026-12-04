@@ -44,7 +44,7 @@ export interface ControllerSynthesis {
 const ACC_ENUM = 0x4000;
 const ACC_STATIC = 0x0008;
 const CONDITIONAL_BRANCHES = new Set([0x99, 0x9a, 0x9b, 0x9c, 0x9d, 0x9e, 0x9f, 0xa0, 0xa1, 0xa2, 0xa3, 0xa4, 0xa5, 0xa6, 0xc6, 0xc7]);
-const CONTROLLER_CALL = /(?:animationcontroller|setanimation|triggeranim|stopanimation|startanimation|transitionto|setstate|setcurrentstate|changestate|animationstate|rawanimation|thenplay|thenloop|setandcontinue|playeranimator|emotecraft|geckolib)/i;
+const CONTROLLER_CALL = /(?:animationcontroller|setanimation|triggeranim|stopanimation|startanimation|transitionto|setstate|setcurrentstate|changestate|animationstate|rawanimation|thenplay|thenloop|setandcontinue|registerfactory|playeranimationfactory|playeranimationlibrary|playeranimator|emotecraft|geckolib)/i;
 
 function cleanIdentifier(value: string): string {
   return value.toLowerCase().replace(/[^a-z0-9_.-]+/g, '_').replace(/^[_.-]+|[_.-]+$/g, '') || 'controller';
@@ -75,11 +75,15 @@ function lambdaTargets(method: JvmMethodIR): Array<{
       if (argument.kind !== 'MethodHandle' || !reference?.owner || !reference.name) continue;
       let controllerName = '';
       let transitionTicks: number | undefined;
+      // PAL's registerFactory(id, priority, factory) takes a priority integer, not a
+      // transition duration. Do not turn values such as 1000 into a 50-second Bedrock blend.
+      const isFactoryRegistration = method.instructions.slice(index + 1, index + 7)
+        .some((candidate) => String(candidate.constant?.name ?? '').toLowerCase() === 'registerfactory');
       for (let previous = index - 1; previous >= 0 && previous >= index - 12; previous--) {
         const candidate = method.instructions[previous];
         const value = candidate.constant?.value;
         if (!controllerName && candidate.mnemonic.startsWith('ldc') && typeof value === 'string') controllerName = value;
-        if (transitionTicks === undefined) {
+        if (!isFactoryRegistration && transitionTicks === undefined) {
           if (typeof value === 'number' && Number.isFinite(value)) transitionTicks = value;
           else if (candidate.opcode >= 0x02 && candidate.opcode <= 0x08) transitionTicks = candidate.opcode - 0x03;
           else if (candidate.opcode === 0x10 || candidate.opcode === 0x11) transitionTicks = candidate.operands[0];
@@ -87,7 +91,7 @@ function lambdaTargets(method: JvmMethodIR): Array<{
           else if (candidate.opcode === 0x0c || candidate.opcode === 0x0f) transitionTicks = 1;
           else if (candidate.opcode === 0x0d) transitionTicks = 2;
         }
-        if (controllerName && transitionTicks !== undefined) break;
+        if (controllerName && (transitionTicks !== undefined || isFactoryRegistration)) break;
       }
       const target = { owner: reference.owner, name: reference.name, descriptor: reference.descriptor, controllerName: controllerName || reference.name, transitionTicks };
       targets.set(target.owner + '#' + target.name + '#' + (target.descriptor ?? '') + '#' + target.controllerName, target);
@@ -109,8 +113,20 @@ function stateReferences(instructions: JvmInstruction[], enumName: string, names
     .map((instruction) => String(instruction.constant?.name)))];
 }
 
-function queryForCall(name: string): string | null {
+function queryForCall(name: string, owner?: string): string | null {
   const key = name.toLowerCase();
+  const ownerName = (owner ?? '').replace(/\\/g, '/').toLowerCase();
+  const isPalAnimationData = ownerName.includes('playeranimcore') && ownerName.endsWith('/animationdata');
+  if (isPalAnimationData && key === 'ismoving') {
+    // PAL AnimationData.isMoving() is velocity > 0.015F. AvatarAnimManager constructs
+    // velocity as (abs(deltaX) + abs(deltaZ)) / 2, so use the same player-animation
+    // position delta instead of the broader query.is_moving boolean.
+    return '((math.abs(query.position_delta(0)) + math.abs(query.position_delta(2))) / 2.0) > 0.015';
+  }
+  if (isPalAnimationData && key === 'ismovinglenient') {
+    return '((math.abs(query.position_delta(0)) + math.abs(query.position_delta(2))) / 2.0) > 0.000001';
+  }
+  if (key === 'isfirstpersonpass') return 'query.is_first_person';
   const exact: Record<string, string> = {
     ismoving: 'query.is_moving',
     ismovingfast: 'query.modified_move_speed > 0.01',
@@ -153,7 +169,7 @@ function predicateForBlock(method: JvmMethodIR, blockStart: number): string | nu
   const offsets = new Set(block.instructionOffsets);
   const calls = method.instructions
     .filter((instruction) => offsets.has(instruction.offset) && instruction.constant?.name)
-    .map((instruction) => queryForCall(String(instruction.constant?.name)))
+    .map((instruction) => queryForCall(String(instruction.constant?.name), instruction.constant?.owner))
     .filter((value): value is string => Boolean(value));
   const unique = [...new Set(calls)];
   return unique.length === 1 ? unique[0] : null;
