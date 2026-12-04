@@ -32,6 +32,8 @@ import { buildPlayerClientEntity } from '@/utils/playerClientEntity';
 import { runPortValidation } from '@/utils/packPortValidator';
 import type { ExtractedZipEntry } from '@/utils/zip';
 import { runUniversalAnimationDiscovery } from '@/utils/universalAnimationDiscovery';
+import { translateJavaAnimationSet, SOURCE_RIG_METADATA } from '@/utils/animationTranslator';
+import { mapClipsToPlayerSkeleton } from '@/utils/playerBoneMapping';
 import { separatePlayerRootTracks } from '@/utils/playerAnimationSourceAdapter';
 
 /**
@@ -2457,7 +2459,34 @@ export function measurePalPlayerAnimatorFormat(): RegressionFixtureResult {
   } as any;
   const nativePalSeparated = separatePlayerRootTracks(nativePalClips, 'player-animation-library');
   const nativePalClip = nativePalSeparated.clips['animation.demo.pal_native'];
+  const nativePalSource = {
+    format_version: '1.8.0',
+    animations: {
+      'animation.demo.pal_custom_pivot': {
+        animation_length: 1.0,
+        loop: true,
+        model: { backpack_pivot: { pivot: [0, 20, 2] } },
+        parents: { backpack_pivot: 'torso' },
+        player_animation_library: { applyBendToOtherBones: true },
+        bones: {
+          body: { position: { '0': [0, 0, 0], '1': [0, 2, 0] } },
+          torso: { rotation: { '0': [0, 0, 0], '1': [10, 0, 0] } },
+          backpack_pivot: { rotation: { '0': [0, 0, 0], '1': [0, 15, 0] } },
+          head: { rotation: { '0': [0, 0, 0], '1': [0, 5, 0] } },
+          right_arm: { rotation: { '0': [0, 0, 0], '1': [0, 0, 10] } },
+        },
+      },
+    },
+  };
+  const nativePalTranslation = translateJavaAnimationSet(nativePalSource, { fileHint: 'pal_native' });
+  const nativePalClip = Object.values(nativePalTranslation.animations)[0] as any;
+  const nativePalMetadata = nativePalClip?.[SOURCE_RIG_METADATA];
+  const nativePalMapped = mapClipsToPlayerSkeleton(nativePalTranslation.animations, 'pal-native-custom-pivot-regression', 2);
+  const nativePalMappedClip = nativePalMapped ? Object.values(nativePalMapped.clips)[0] as any : undefined;
   const checks: RegressionAssertion[] = [
+    { label: 'PAL native model/parents metadata survives translation', expected: 'custom pivot and parent preserved; no unsupported model/parents members', actual: JSON.stringify(nativePalMetadata ?? null), passed: nativePalMetadata?.modelBones?.backpack_pivot?.pivot?.join(',') === '0,20,2' && nativePalMetadata?.parents?.backpack_pivot === 'torso' && nativePalMetadata?.applyBendToOtherBones === true && nativePalTranslation.issues.every((issue: any) => !['model', 'parents', 'player_animation_library'].includes(issue.channel)) },
+    { label: 'PAL declared custom pivot tracks survive vanilla player bone mapping', expected: 'backpack_pivot remains a separate animated track', actual: Object.keys(nativePalMappedClip?.bones ?? {}).join(', '), passed: Boolean(nativePalMappedClip?.bones?.backpack_pivot) },
+
     { label: 'PAL native BODY root and TORSO tracks remain separate on the Bedrock player rig', expected: 'BODY position -> root; TORSO rotation remains torso; unsafe root rotation withheld', actual: JSON.stringify(nativePalClip?.bones ?? null), passed: Boolean(nativePalClip?.bones?.root?.position) && !nativePalClip?.bones?.body && Boolean(nativePalClip?.bones?.torso?.rotation) && !nativePalClip?.bones?.root?.rotation },
     { label: 'PAL player_animations path is discovered as a player source', expected: 'one player-owned clip', actual: String(Object.keys(playerClips).length), passed: Object.keys(playerClips).length === 1 },
     { label: 'cape and held-item transforms are preserved', expected: 'cape, right_item, left_item', actual: ['cape', 'right_item', 'left_item'].filter((key) => Boolean(bones[key])).join(', ') || 'none', passed: ['cape', 'right_item', 'left_item'].every((key) => Boolean(bones[key])) },

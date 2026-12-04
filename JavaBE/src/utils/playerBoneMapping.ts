@@ -1,4 +1,4 @@
-import type { BedrockAnimationClip } from '@/utils/animationTranslator';
+import { SOURCE_RIG_METADATA, type BedrockAnimationClip } from '@/utils/animationTranslator';
 import { resolvePlayerBone } from '@/utils/playerBoneAliases';
 import { isControlBone } from '@/utils/boneAnatomy';
 import { composeTracks } from '@/utils/animationTrackMath';
@@ -111,6 +111,20 @@ function applyMapping(clips: Record<string, BedrockAnimationClip>): MappingPass 
 
     const place = (rawBone: string, track: Record<string, unknown>, control: boolean): void => {
       const mapping = mapJavaPlayerBone(rawBone);
+      const sourceRig = clip[SOURCE_RIG_METADATA];
+      const declaredPivotBone = Boolean(
+        !mapping && sourceRig?.modelBones?.[rawBone] && sourceRig.parents?.[rawBone],
+      );
+      if (!mapping && declaredPivotBone) {
+        mappedBones[rawBone] = { ...track };
+        mappings.set(rawBone, {
+          source: rawBone,
+          bone: rawBone,
+          approximated: false,
+          via: 'pal-custom-pivot',
+        });
+        return;
+      }
       if (!mapping) {
         unmapped.add(rawBone);
         return;

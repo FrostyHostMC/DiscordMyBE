@@ -49,7 +49,16 @@ export interface AnimationTranslationStats {
   durationsDerived: number;
 }
 
+export const SOURCE_RIG_METADATA: unique symbol = Symbol.for('javabe.sourceRigMetadata') as any;
+
+export interface SourceRigMetadata {
+  modelBones: Record<string, { pivot: [number, number, number] }>;
+  parents: Record<string, string>;
+  applyBendToOtherBones?: boolean;
+}
+
 export interface BedrockAnimationClip {
+  [SOURCE_RIG_METADATA]?: SourceRigMetadata;
   loop?: boolean | 'hold_on_last_frame';
   animation_length?: number;
   start_delay?: string | number;
@@ -100,6 +109,10 @@ const CLIP_MEMBERS = new Set([
   'settings',
   '__emoteIssues',
   'loopTick',
+  'model',
+  'parents',
+  'player_animation_library',
+  'applyBendToOtherBones',
 ]);
 
 function emptyStats(): AnimationTranslationStats {
@@ -802,6 +815,37 @@ function translateClip(rawClip: unknown, clipId: string, customEasings?: Record<
   }
 
   const clip: BedrockAnimationClip = { bones };
+  const sourceModel: SourceRigMetadata['modelBones'] = {};
+  const sourceParents: SourceRigMetadata['parents'] = {};
+  if (isPlainObject(rawClip.model)) {
+    for (const [boneName, definition] of Object.entries(rawClip.model)) {
+      if (!isPlainObject(definition) || !Array.isArray(definition.pivot) || definition.pivot.length < 3) {
+        issues.push({ clip: clipId, bone: boneName, channel: 'model', kind: 'unsupported', detail: 'PAL custom pivot requires a three-component model pivot; the custom bone was not injected' });
+        continue;
+      }
+      const pivot = definition.pivot.slice(0, 3).map(Number);
+      if (!pivot.every(Number.isFinite)) {
+        issues.push({ clip: clipId, bone: boneName, channel: 'model', kind: 'unsupported', detail: 'PAL custom pivot contains a non-finite coordinate; the custom bone was not injected' });
+        continue;
+      }
+      sourceModel[boneName] = { pivot: pivot as [number, number, number] };
+    }
+  }
+  if (isPlainObject(rawClip.parents)) {
+    for (const [boneName, parentName] of Object.entries(rawClip.parents)) {
+      if (typeof parentName === 'string' && parentName.trim()) sourceParents[boneName] = parentName.trim();
+      else issues.push({ clip: clipId, bone: boneName, channel: 'parents', kind: 'unsupported', detail: 'PAL custom pivot parent is missing or not a string; the custom bone will not be injected as an orphan' });
+    }
+  }
+  const playerAnimationLibrary = isPlainObject(rawClip.player_animation_library) ? rawClip.player_animation_library : {};
+  const applyBendToOtherBones = rawClip.applyBendToOtherBones === true || playerAnimationLibrary.applyBendToOtherBones === true;
+  if (Object.keys(sourceModel).length > 0 || Object.keys(sourceParents).length > 0 || applyBendToOtherBones) {
+    clip[SOURCE_RIG_METADATA] = {
+      modelBones: sourceModel,
+      parents: sourceParents,
+      ...(applyBendToOtherBones ? { applyBendToOtherBones: true } : {}),
+    };
+  }
   const loop = normaliseLoop(rawClip.loop);
   if (loop !== undefined) clip.loop = loop;
 
