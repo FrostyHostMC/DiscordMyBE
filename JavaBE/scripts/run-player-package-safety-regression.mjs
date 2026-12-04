@@ -21,7 +21,7 @@ try {
   assert.ok(!baseline.ENGINE_PROVIDED_MOLANG_VARIABLES.has('use_item_startup_progress'),
     'startup progress must not be accepted as an engine-provided variable');
   assert.ok(baseline.VANILLA_PLAYER_PRE_ANIMATION.some((entry) =>
-    entry.includes('use_item_startup_progress') && entry.includes('query.item_in_use_duration')),
+    entry.includes('use_item_startup_progress') && entry.includes('query.main_hand_item_use_duration')),
   'the player baseline must explicitly rebuild startup progress from a supported query');
   assert.ok(baseline.VANILLA_PLAYER_VARIABLES['variable.use_item_startup_progress'] === 'public',
     'the startup fallback must be declared in the player variable contract');
