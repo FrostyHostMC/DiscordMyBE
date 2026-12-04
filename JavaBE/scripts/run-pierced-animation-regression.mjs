@@ -87,7 +87,13 @@ try {
     const afterDescription = afterPlayer['minecraft:client_entity'].description;
     assert.deepEqual(afterDescription.geometry, beforeDescription.geometry);
     assert.deepEqual(afterDescription.textures, beforeDescription.textures);
-    assert.deepEqual(afterDescription.materials, beforeDescription.materials);
+    assert.equal(afterDescription.materials.default, beforeDescription.materials.default);
+    assert.equal(afterDescription.materials.cape, beforeDescription.materials.cape);
+    assert.equal(afterDescription.materials.animated, 'player_animated');
+    assert.equal(afterDescription.materials.spectator, 'player_spectator');
+    assert.equal(afterDescription.scripts.scale, '0.9375');
+    assert.equal(afterDescription.should_update_effects_offscreen, '1.0');
+    assert.ok(baselineGuard.baselineFieldsRestored >= 4);
     assert.equal(entityPass.mobs, 0);
     assert.equal(entityPass.renderControllersGenerated, 0);
     assert.equal(parityPass.mobs, 0);
