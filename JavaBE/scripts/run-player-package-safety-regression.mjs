@@ -132,10 +132,7 @@ try {
             'variable.is_first_person': 'public',
           },
         },
-        render_controllers: [
-          { 'controller.render.player.first_person': 'variable.is_first_person && !query.is_spectator' },
-          { 'controller.render.player.third_person': '!variable.is_first_person && !query.is_spectator' },
-        ],
+        render_controllers: baseline.VANILLA_PLAYER_RENDER_CONTROLLERS,
       },
     },
   });
