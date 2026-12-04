@@ -80,8 +80,29 @@ function lambdaTargets(method: JvmMethodIR): Array<{
       let priority: number | undefined;
       // PAL's registerFactory(id, priority, factory) takes a priority integer, not a
       // transition duration. Preserve it for layer ordering; never turn 1000 into a 50-second blend.
-      const isFactoryRegistration = method.instructions.slice(index + 1, index + 7)
-        .some((candidate) => String(candidate.constant?.name ?? '').toLowerCase() === 'registerfactory');
+      const nearbyCalls = method.instructions.slice(index + 1, index + 12);
+      const isFactoryRegistration = nearbyCalls.some((candidate) =>
+        /registerfactory/i.test(String(candidate.constant?.name ?? '')),
+      ) || method.calls.some((call) =>
+        /playeranimationfactory/i.test(String(call.owner ?? '')) &&
+        /registerfactory/i.test(String(call.name ?? '')),
+      );
+      const numericBeforeLambda = method.instructions
+        .slice(Math.max(0, index - 8), index)
+        .reverse()
+        .map((candidate) => {
+          const value = candidate.constant?.value;
+          if (typeof value === 'number' && Number.isFinite(value)) return value;
+          if (candidate.opcode >= 0x02 && candidate.opcode <= 0x08) return candidate.opcode - 0x03;
+          if (candidate.opcode === 0x10 || candidate.opcode === 0x11) return candidate.operands[0];
+          if (candidate.opcode === 0x0b || candidate.opcode === 0x0e) return 0;
+          if (candidate.opcode === 0x0c || candidate.opcode === 0x0f) return 1;
+          if (candidate.opcode === 0x0d) return 2;
+          return undefined;
+        });
+      if (isFactoryRegistration) {
+        priority = numericBeforeLambda.find((value) => typeof value === 'number' && Number.isFinite(value));
+      }
       for (let previous = index - 1; previous >= 0 && previous >= index - 12; previous--) {
         const candidate = method.instructions[previous];
         const value = candidate.constant?.value;
@@ -99,7 +120,6 @@ function lambdaTargets(method: JvmMethodIR): Array<{
                     ? 2
                     : undefined;
         if (!controllerName && candidate.mnemonic.startsWith('ldc') && typeof value === 'string') controllerName = value;
-        if (isFactoryRegistration && priority === undefined && numeric !== undefined) priority = numeric;
         if (!isFactoryRegistration && transitionTicks === undefined && numeric !== undefined) transitionTicks = numeric;
         if (controllerName && (isFactoryRegistration ? priority !== undefined : transitionTicks !== undefined)) break;
       }
