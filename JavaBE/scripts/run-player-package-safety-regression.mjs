@@ -17,6 +17,7 @@ try {
   const { translatePlayerTriggers } = await server.ssrLoadModule('/src/utils/playerAnimationTriggers.ts');
   const { synthesizePlayerAnimationController } = await server.ssrLoadModule('/src/utils/playerAnimationController.ts');
   const { enforcePlayerWiring } = await server.ssrLoadModule('/src/utils/playerWiringEnforcer.ts');
+  const { guaranteePlayerBaselineWiring } = await server.ssrLoadModule('/src/utils/playerBaselineGuard.ts');
 
   assert.ok(!baseline.ENGINE_PROVIDED_MOLANG_VARIABLES.has('use_item_startup_progress'),
     'startup progress must not be accepted as an engine-provided variable');
@@ -25,6 +26,35 @@ try {
   'the player baseline must explicitly rebuild startup progress from a supported query');
   assert.ok(baseline.VANILLA_PLAYER_VARIABLES['variable.use_item_startup_progress'] === 'public',
     'the startup fallback must be declared in the player variable contract');
+  assert.ok(baseline.VANILLA_PLAYER_PRE_ANIMATION.some((entry) => entry.includes('use_item_interval_progress')),
+    'the vanilla interval-progress variable must also be explicitly initialized');
+
+  const incompleteBaselineFiles = {
+    'entity/player.entity.json': JSON.stringify({
+      format_version: '1.10.0',
+      'minecraft:client_entity': {
+        description: {
+          identifier: 'minecraft:player',
+          animations: { ...baseline.VANILLA_PLAYER_ANIMATIONS },
+          scripts: { animate: ['root'] },
+        },
+      },
+    }),
+  };
+  const restoredBaseline = guaranteePlayerBaselineWiring({
+    resourcePackFiles: incompleteBaselineFiles,
+  });
+  const restoredDescription = JSON.parse(incompleteBaselineFiles['entity/player.entity.json'])['minecraft:client_entity'].description;
+  assert.ok(restoredBaseline.baselineFieldsRestored > 0,
+    'the final baseline guard must restore missing player render/material/texture/geometry/script fields');
+  assert.deepEqual(restoredDescription.materials, baseline.VANILLA_PLAYER_MATERIALS);
+  assert.deepEqual(restoredDescription.textures, baseline.VANILLA_PLAYER_TEXTURES);
+  assert.deepEqual(restoredDescription.geometry, baseline.VANILLA_PLAYER_GEOMETRY);
+  assert.equal(restoredDescription.scripts.scale, baseline.VANILLA_PLAYER_SCALE);
+  assert.equal(restoredDescription.should_update_effects_offscreen, baseline.VANILLA_PLAYER_SHOULD_UPDATE_EFFECTS_OFFSCREEN);
+  assert.ok(baseline.VANILLA_PLAYER_RENDER_CONTROLLER_IDS.size
+    === baseline.VANILLA_PLAYER_RENDER_CONTROLLERS.length,
+  'the complete vanilla first-/third-person render controller baseline must be present');
 
   const motion = { rotation: { '0.0': [0, 0, 0], '0.4': [12, 0, 0] } };
   const perspective = translatePlayerTriggers({
