@@ -9,11 +9,11 @@ export interface PlayerRootSeparationResult {
 }
 
 /**
- * SPA and PAL's native player rig use BODY for the whole-player root and TORSO for the upper body.
- * Bedrock instead uses root -> waist -> body. Keep root translation separate from the torso pose.
- * Root rotation/scale need pivot compensation and are withheld rather than copied to a mismatched pivot.
+ * SPA and PAL have different player skeleton contracts. SPA uses BODY as a whole-player root
+ * and TORSO as the upper body. PAL uses BODY as the waist pivot and TORSO as the upper-body
+ * pivot. Bedrock uses root -> waist -> body, so each source framework needs its own mapping.
  */
-export function separatePlayerRootTracks(
+export function adaptPlayerSourceBoneHierarchy(
   clips: Record<string, BedrockAnimationClip>,
   profile: PlayerAnimationSourceProfile,
   onLog?: (line: string) => void,
@@ -24,13 +24,32 @@ export function separatePlayerRootTracks(
   for (const [clipId, clip] of Object.entries(clips)) {
     const bones = { ...(clip.bones ?? {}) };
     const sourceBody = bones.body;
-    if (!sourceBody || bones.root) {
+    if (!sourceBody) {
       output[clipId] = clip;
-      if (sourceBody && bones.root) {
-        const warning = `${clipId}: source BODY root and explicit ROOT tracks collide; body channels are not merged without source transform evidence`;
+      continue;
+    }
+    if (profile === 'player-animation-library') {
+      if (bones.waist) {
+        const warning = `${clipId}: PAL BODY and explicit WAIST tracks collide; neither track is merged without source transform evidence`;
         withheldChannels.push(warning);
         onLog?.(`[PLAYER-HIERARCHY] ${warning}.`);
+        output[clipId] = clip;
+        continue;
       }
+      // PAL's HumanoidAnimationController registers body at (0,12,0) and torso at (0,24,0).
+      // These correspond to Bedrock waist and body respectively; preserve every authored channel.
+      bones.waist = sourceBody;
+      delete bones.body;
+      output[clipId] = { ...clip, bones };
+      transformed += 1;
+      onLog?.(`[PLAYER-HIERARCHY] ${clipId}: PAL BODY pivot mapped to Bedrock waist; TORSO remains mapped to Bedrock body.`);
+      continue;
+    }
+    if (bones.root) {
+      const warning = `${clipId}: source BODY root and explicit ROOT tracks collide; body channels are not merged without source transform evidence`;
+      withheldChannels.push(warning);
+      onLog?.(`[PLAYER-HIERARCHY] ${warning}.`);
+      output[clipId] = clip;
       continue;
     }
     const rootTrack = { ...sourceBody };

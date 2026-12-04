@@ -31,7 +31,7 @@ import { mapClipsToPlayerSkeleton } from '@/utils/playerBoneMapping';
 import { retargetJavaPlayerHierarchy } from '@/utils/playerHierarchyRetarget';
 import { getPlayerBoneAliasStats } from '@/utils/playerBoneAliases';
 import { hasPalPlayerAnimationProfile, translatePlayerTriggers, type PlayerTriggerReport } from '@/utils/playerAnimationTriggers';
-import { separatePlayerRootTracks } from '@/utils/playerAnimationSourceAdapter';
+import { adaptPlayerSourceBoneHierarchy } from '@/utils/playerAnimationSourceAdapter';
 import { classifyPlayerAnimationOwnership } from '@/utils/animationOwnership';
 import { buildPlayerClientEntity, type PlayerEntityWiringReport, type PlayerWiringResult } from '@/utils/playerClientEntity';
 import { synthesizePlayerAnimationController } from '@/utils/playerAnimationController';
@@ -205,7 +205,7 @@ function bridgePlayerRigClips(
   }
   if (seriousPlayerAnimationsSource || palPlayerAnimationSource) {
     const profile = palPlayerAnimationSource ? 'player-animation-library' : 'serious-player-animations';
-    const separated = separatePlayerRootTracks(merged, profile, log);
+    const separated = adaptPlayerSourceBoneHierarchy(merged, profile, log);
     Object.assign(merged, separated.clips);
   }
   const sourceBoneNames = new Set(Object.values(merged).flatMap((clip) => Object.keys(clip.bones ?? {})));
@@ -244,7 +244,8 @@ function bridgePlayerRigClips(
   const sourceClipIdByPlayerClipId: Record<string, string> = {};
   const sourceClipIdToPlayerClipId: Record<string, string> = {};
   const sourceBoneToPlayerBone = Object.fromEntries(fit.mappings.map((mapping) => [mapping.source, mapping.bone]));
-  if (seriousPlayerAnimationsSource || palPlayerAnimationSource) sourceBoneToPlayerBone.body = 'root';
+  if (seriousPlayerAnimationsSource) sourceBoneToPlayerBone.body = 'root';
+  if (palPlayerAnimationSource) sourceBoneToPlayerBone.body = 'waist';
   // The bridge receives only owners already classified as player-owned. A source clip can
   // nevertheless appear in more than one owner bucket (for example, once from the GeckoLib
   // importer and once from universal discovery). Map each source identifier exactly once and

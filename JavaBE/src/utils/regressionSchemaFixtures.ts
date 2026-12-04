@@ -36,7 +36,7 @@ import { translateJavaAnimationSet, SOURCE_RIG_METADATA } from '@/utils/animatio
 import { mapClipsToPlayerSkeleton } from '@/utils/playerBoneMapping';
 import { injectPlayerRigBones } from '@/utils/playerBoneInjector';
 import { collectPlayerAnimationCustomBones } from '@/utils/playerAnimationPipeline';
-import { separatePlayerRootTracks } from '@/utils/playerAnimationSourceAdapter';
+import { adaptPlayerSourceBoneHierarchy } from '@/utils/playerAnimationSourceAdapter';
 
 /**
  * Conversion-specific regression fixtures for the content-log error classes.
@@ -2459,7 +2459,7 @@ export function measurePalPlayerAnimatorFormat(): RegressionFixtureResult {
       },
     },
   } as any;
-  const nativePalSeparated = separatePlayerRootTracks(nativePalClips, 'player-animation-library');
+  const nativePalSeparated = adaptPlayerSourceBoneHierarchy(nativePalClips, 'player-animation-library');
   const nativePalRootClip = nativePalSeparated.clips['animation.demo.pal_native'];
   const nativePalSource = {
     format_version: '1.8.0',
@@ -2483,11 +2483,11 @@ export function measurePalPlayerAnimatorFormat(): RegressionFixtureResult {
   const nativePalTranslation = translateJavaAnimationSet(nativePalSource, { fileHint: 'pal_native' });
   const nativePalClip = Object.values(nativePalTranslation.animations)[0] as any;
   const nativePalMetadata = nativePalClip?.[SOURCE_RIG_METADATA];
-  const nativePalSeparatedClips = separatePlayerRootTracks(nativePalTranslation.animations, 'player-animation-library').clips;
+  const nativePalSeparatedClips = adaptPlayerSourceBoneHierarchy(nativePalTranslation.animations, 'player-animation-library').clips;
   const nativePalMapped = mapClipsToPlayerSkeleton(nativePalSeparatedClips, 'pal-native-custom-pivot-regression', 2);
   const nativePalMappedClip = nativePalMapped ? Object.values(nativePalMapped.clips)[0] as any : undefined;
   const nativePalSourceToTarget = Object.fromEntries((nativePalMapped?.mappings ?? []).map((mapping) => [mapping.source, mapping.bone]));
-  nativePalSourceToTarget.body = 'root';
+  nativePalSourceToTarget.body = 'waist';
   const nativePalCustomPivots = collectPlayerAnimationCustomBones(nativePalMapped?.clips ?? {}, nativePalSourceToTarget);
   const nativePalGeometry = injectPlayerRigBones({
     candidates: [],
@@ -2504,7 +2504,7 @@ export function measurePalPlayerAnimatorFormat(): RegressionFixtureResult {
     { label: 'PAL custom pivot metadata resolves its vanilla parent through the source-to-Bedrock map', expected: 'backpack_pivot parent body', actual: JSON.stringify(nativePalCustomPivots.bones), passed: nativePalCustomPivots.bones.some((bone: any) => bone.name === 'backpack_pivot' && bone.parent === 'body') },
     { label: 'PAL custom pivot is emitted as a parented joint in the skin-preserving player geometry', expected: 'backpack_pivot parented to body at [0,20,2]', actual: JSON.stringify(nativePalInjectedPivot ?? null), passed: nativePalInjectedPivot?.parent === 'body' && nativePalInjectedPivot?.pivot?.join(',') === '0,20,2' },
 
-    { label: 'PAL native BODY root and TORSO tracks remain separate on the Bedrock player rig', expected: 'BODY position -> root; TORSO rotation remains torso; unsafe root rotation withheld', actual: JSON.stringify(nativePalRootClip?.bones ?? null), passed: Boolean(nativePalRootClip?.bones?.root?.position) && !nativePalRootClip?.bones?.body && Boolean(nativePalRootClip?.bones?.torso?.rotation) && !nativePalRootClip?.bones?.root?.rotation },
+    { label: 'PAL native BODY root and TORSO tracks remain separate on the Bedrock player rig', expected: 'PAL BODY position/rotation -> waist; TORSO remains separate for Bedrock body', actual: JSON.stringify(nativePalRootClip?.bones ?? null), passed: Boolean(nativePalRootClip?.bones?.waist?.position) && Boolean(nativePalRootClip?.bones?.waist?.rotation) && !nativePalRootClip?.bones?.body && Boolean(nativePalRootClip?.bones?.torso?.rotation) },
     { label: 'PAL player_animations path is discovered as a player source', expected: 'one player-owned clip', actual: String(Object.keys(playerClips).length), passed: Object.keys(playerClips).length === 1 },
     { label: 'cape and held-item transforms are preserved', expected: 'cape, right_item, left_item', actual: ['cape', 'right_item', 'left_item'].filter((key) => Boolean(bones[key])).join(', ') || 'none', passed: ['cape', 'right_item', 'left_item'].every((key) => Boolean(bones[key])) },
     { label: 'held-item Y/Z position axes match PAL conversion', expected: '[-16, 48, -32]', actual: JSON.stringify(itemVector ?? null), passed: Array.isArray(itemVector) && Math.abs(itemVector[0] + 16) < 0.01 && Math.abs(itemVector[1] - 48) < 0.01 && Math.abs(itemVector[2] + 32) < 0.01 },
