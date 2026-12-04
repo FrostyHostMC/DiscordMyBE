@@ -2664,6 +2664,41 @@ export async function convertJavaToBedrockAddon(
   remake.playerBaselineGuard = playerBaselineGuard;
   if (remake.parityHealth) remake.parityHealth.playerBaselineGuard = playerBaselineGuard;
 
+  // Re-run the enforcer after the final baseline repair. This is the last player-specific gate
+  // before the archive maps are frozen: every registered player controller must be reachable,
+  // every animated state must carry a first-/third-person gate, and every referenced Molang
+  // variable/query must have a real declaration or a verified engine definition.
+  const finalPlayerWiringEnforcement = enforcePlayerWiring({
+    modId: remake.id,
+    resourcePackFiles: remake.resourcePackFiles,
+    onLog: integrityLog,
+  });
+  remake.playerWiringEnforcement = finalPlayerWiringEnforcement;
+  if (remake.parityHealth) remake.parityHealth.playerWiringEnforcement = finalPlayerWiringEnforcement;
+
+  const hasPlayerAnimationOutput =
+    expectedPlayerClipIds.length > 0 || (remake.playerEntityWiring?.clipsRegistered ?? 0) > 0;
+  const playerExportFailures = hasPlayerAnimationOutput
+    ? [
+        ...(playerBaselineGuard.documents.length === 0
+          ? ['Player animations were discovered but the exported resource pack has no minecraft:player client entity.']
+          : []),
+        ...playerBaselineGuard.danglingEntries.map((entry) =>
+          `${entry.document}: vanilla player animate alias "${entry.alias}" has no definition.`,
+        ),
+        ...finalPlayerWiringEnforcement.blocking,
+      ]
+    : [];
+  if (playerExportFailures.length > 0) {
+    const details = [...new Set(playerExportFailures)].slice(0, 12).join(' | ');
+    if (remake.parityHealth) remake.parityHealth.stageFailed = true;
+    integrityLog(`[EXPORT:PLAYER-BLOCK] Refusing to assemble an unsafe player-animation add-on: ${details}`);
+    throw new Error(`[EXPORT:PLAYER-BLOCK] Player animation export failed final baseline/controller/Molang validation: ${details}`);
+  }
+  if (hasPlayerAnimationOutput) {
+    integrityLog('[EXPORT:PLAYER-PASS] Final player baseline, first-person isolation, controller reachability and player Molang checks passed on the exact export file map.');
+  }
+
   // The final player dependency and baseline passes above can rewrite entity JSON after the
   // earlier animation registry was measured. Rebuild the shared registry from the exact files
   // that are about to be zipped so the final port validator never consumes a stale snapshot.
