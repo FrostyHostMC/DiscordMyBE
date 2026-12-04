@@ -225,8 +225,9 @@ function resourceLocationToClipId(
   const separator = trimmed.indexOf(':');
   if (separator <= 0) return known.has(trimmed) ? trimmed : null;
   const namespace = trimmed.slice(0, separator);
-  const resourcePath = trimmed.slice(separator + 1).replace(/\\/g, '/').replace(/\\.json$/i, '');
-  const dottedPath = resourcePath.replace(/\\//g, '.');
+  const rawResourcePath = trimmed.slice(separator + 1).split(String.fromCharCode(92)).join('/');
+  const resourcePath = rawResourcePath.toLowerCase().endsWith('.json') ? rawResourcePath.slice(0, -5) : rawResourcePath;
+  const dottedPath = resourcePath.split('/').join('.');
   const basename = dottedPath.split('.').pop() ?? dottedPath;
   const exactCandidates = [
     `animation.${namespace}.${dottedPath}`,
