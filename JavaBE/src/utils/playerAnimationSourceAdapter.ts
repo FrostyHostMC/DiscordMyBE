@@ -5,6 +5,18 @@ export type PlayerAnimationSourceProfile = 'serious-player-animations' | 'player
 
 type NumericVector = [number, number, number];
 
+function readSourceRigMetadata(clip: BedrockAnimationClip): NonNullable<BedrockAnimationClip[typeof SOURCE_RIG_METADATA]> | undefined {
+  const direct = clip[SOURCE_RIG_METADATA];
+  if (direct) return direct;
+  // Vite's SSR module graph can evaluate aliased modules in separate contexts. Symbol.for
+  // normally shares the key, but retain compatibility with equivalent symbol-keyed metadata
+  // from a separately evaluated module instance.
+  const compatibleKey = Object.getOwnPropertySymbols(clip).find(
+    (key) => key.description === 'javabe.sourceRigMetadata',
+  );
+  return compatibleKey ? (clip as any)[compatibleKey] : undefined;
+}
+
 function canonicalPalBoneName(name: string): string {
   return name.replace(/([a-z0-9])([A-Z])/g, '$1_$2').replace(/[\\s-]+/g, '_').toLowerCase();
 }
@@ -147,9 +159,15 @@ export function applyPalTorsoBend(
     { name: 'cape', pivot: [0, 24, 2] },
   ];
   for (const [clipId, clip] of Object.entries(clips)) {
-    const metadata = clip[SOURCE_RIG_METADATA];
+    const metadata = readSourceRigMetadata(clip);
     const bendEntry = Object.entries(metadata?.bendTracks ?? {}).find(([bone]) => canonicalPalBoneName(bone) === 'torso');
     if (!metadata || metadata.applyBendToOtherBones !== true || !bendEntry) {
+      const reason = !metadata
+        ? 'source rig metadata is unavailable'
+        : metadata.applyBendToOtherBones !== true
+          ? 'applyBendToOtherBones is not enabled'
+          : 'no torso bend track was retained';
+      warnings.push(`${clipId}: PAL torso bend propagation skipped because ${reason}`);
       output[clipId] = clip;
       continue;
     }
