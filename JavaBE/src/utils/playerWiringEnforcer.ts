@@ -449,7 +449,6 @@ export function enforcePlayerWiring(input: {
           report.controllerDefects.push(`${controllerId} animated state "${stateName}" is unreachable from initial_state "${initialState}".`);
         }
         const views = perspectiveByState.get(stateName) ?? new Set<'first' | 'third' | 'unknown'>(['unknown']);
-        const perspectiveSafe = !views.has('unknown') && !(views.has('first') && views.has('third'));
         if (views.has('unknown') || (views.has('first') && views.has('third'))) {
           report.controllerDefects.push(`${controllerId} animated state "${stateName}" has no single proven first-/third-person gate; it could leak body animation into the first-person camera.`);
         }
