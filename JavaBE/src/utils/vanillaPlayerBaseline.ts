@@ -57,6 +57,7 @@ export const VANILLA_PLAYER_PRE_ANIMATION: string[] = [
   // Some Bedrock runtimes do not expose this vanilla controller variable to player entities.
   // Rebuild its startup ramp from the documented item-in-use duration query instead of assuming it exists.
   "v.use_item_startup_progress = query.is_using_item ? math.clamp(query.item_in_use_duration / 0.25, 0.0, 1.0) : 0.0;",
+  "v.use_item_interval_progress = query.is_using_item ? math.clamp((query.main_hand_item_use_duration - 0.25) / math.max(query.main_hand_item_max_duration - 0.25, 0.001), 0.0, 1.0) : 0.0;",
   "v.riding_y_offset = query.is_riding_any_entity_of_type('minecraft:minecart', 'minecraft:boat', 'minecraft:chest_boat', 'minecraft:strider') ? -3.0 : 0.0;",
   "v.melee_spear_equipped = query.equipped_item_any_tag('slot.weapon.mainhand', 'minecraft:is_spear');",
   "v.tp_melee_spear_base_arm_rotation_x = (query.is_swimming || query.is_gliding) ? (-115.0 - variable.player_x_rotation) : (query.is_crawling ? -115.0 : -30.0);",
@@ -117,7 +118,8 @@ export const VANILLA_PLAYER_VARIABLES: Record<string, string> = {
   "variable.tp_melee_spear_attack_attachable_position_z": "public",
   "variable.attack_time": "public",
   "variable.item_use_normalized": "public",
-  "variable.use_item_startup_progress": "public"
+  "variable.use_item_startup_progress": "public",
+  "variable.use_item_interval_progress": "public"
 };
 export const VANILLA_PLAYER_SCALE = "0.9375";
 export const VANILLA_PLAYER_SHOULD_UPDATE_EFFECTS_OFFSCREEN = "1.0";
@@ -200,9 +202,9 @@ export const PLAYER_SCOPE_VARIABLE_EXPRESSIONS: Record<string, {
     always: true,
   },
   use_item_interval_progress: {
-    expression: 'query.main_hand_item_max_duration > 0.0 ? math.clamp(query.main_hand_item_use_duration / query.main_hand_item_max_duration, 0.0, 1.0) : 0.0',
-    evidence: 'Main-hand item-use interval reconstructed from the documented remaining/max use-duration queries.',
-    always: true
+    expression: 'query.is_using_item ? math.clamp((query.main_hand_item_use_duration - 0.25) / math.max(query.main_hand_item_max_duration - 0.25, 0.001), 0.0, 1.0) : 0.0',
+    evidence: 'Main-hand item-use interval reconstructed from the documented use/max-duration queries after the explicit 0.25-second startup phase; this is an approximation of the vanilla timing curve.',
+    always: true,
   },
   // Serious Player Animations 1.1.0 mirrors its Java prevbyaw field, which starts at zero.
   // Horizontal move speed is calculated from query.position_delta directly in the animation
