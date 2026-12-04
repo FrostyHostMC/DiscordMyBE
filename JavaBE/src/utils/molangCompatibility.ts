@@ -65,7 +65,7 @@ export const ENTITY_QUERIES = new Set([
   'item_is_charged', 'item_in_use_duration', 'item_remaining_use_duration', 'ground_speed',
   'vertical_speed', 'position', 'rotation', 'time_of_day', 'cardinal_facing_2d',
   'body_y_rotation', 'body_x_rotation', 'head_x_rotation', 'head_y_rotation', 'variant',
-  'mark_variant', 'is_baby', 'is_adult', 'is_sleeping', 'is_gliding', 'is_on_fire', 'is_tamed',
+  'mark_variant', 'is_baby', 'is_adult', 'is_sleeping', 'is_gliding', 'is_on_fire', 'is_tamed', 'is_spectator',
   'is_sitting', 'is_powered', 'is_charged', 'is_crawling', 'is_eating', 'is_chested',
   // Verified in Mojang's current resource_pack/entity/player.entity.json (1.26.0).
   'main_hand_item_use_duration', 'main_hand_item_max_duration', 'is_riding_any_entity_of_type',
