@@ -19,7 +19,7 @@ function vectorizeBendValue(value: unknown): unknown {
   if (value.pre !== undefined) result.pre = vectorizeBendValue(value.pre);
   if (value.post !== undefined) result.post = vectorizeBendValue(value.post);
   for (const [key, entry] of Object.entries(value)) {
-    if (/^\\s*-?\\d+(?:\\.\\d+)?\\s*$/.test(key)) result[key] = vectorizeBendValue(entry);
+    if (/^\s*-?\d+(?:\.\d+)?\s*$/.test(key)) result[key] = vectorizeBendValue(entry);
   }
   return result;
 }
@@ -38,7 +38,7 @@ function numericVector(value: unknown): NumericVector | null {
 function numericChannelEntries(channel: unknown): Array<{ time: number; value: unknown }> {
   if (isPlainObject(channel)) {
     return Object.entries(channel)
-      .filter(([key]) => /^\\s*-?\\d+(?:\\.\\d+)?\\s*$/.test(key))
+      .filter(([key]) => /^\s*-?\d+(?:\.\d+)?\s*$/.test(key))
       .map(([key, value]) => ({ time: Number(key), value }))
       .filter((entry) => Number.isFinite(entry.time))
       .sort((left, right) => left.time - right.time);
