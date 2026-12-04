@@ -18,7 +18,7 @@ function readSourceRigMetadata(clip: BedrockAnimationClip): NonNullable<BedrockA
 }
 
 function canonicalPalBoneName(name: string): string {
-  return name.replace(/([a-z0-9])([A-Z])/g, '$1_$2').replace(/[\\s-]+/g, '_').toLowerCase();
+  return name.replace(/([a-z0-9])([A-Z])/g, '$1_$2').replace(/[\s-]+/g, '_').toLowerCase();
 }
 
 function vectorizeBendValue(value: unknown): unknown {
