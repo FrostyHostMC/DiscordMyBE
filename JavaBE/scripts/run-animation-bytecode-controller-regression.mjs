@@ -389,10 +389,13 @@ try {
     bytecodeClasses: [palController],
     playerClassNames: ['fixture.PalController'],
     animationIds: [
-      'animation.fixture.pal_walk',
+      'animation.player.player.pal_walk',
       'animation.fixture.pal_first_person',
       'animation.fixture.pal_idle',
     ],
+    sourceClipIdToExportedClipId: {
+      'animation.fixture.pal_walk': 'animation.player.player.pal_walk',
+    },
   });
   if (palResult.controllers.length !== 1 || palResult.controllers[0].ownerId !== 'player') {
     throw new Error('PAL registerFactory lambda was not reconstructed as a player controller: ' + JSON.stringify(palResult.analysis));
@@ -404,9 +407,9 @@ try {
   const palWalkCondition = palConditions.find((condition) => String(condition).includes('math.abs(query.position_delta(0))'));
   const palFirstPersonCondition = palConditions.find((condition) => String(condition).includes('query.is_first_person'));
   if (!palWalkCondition || !String(palWalkCondition).includes('> 0.015') ||
-      !palFirstPersonCondition || !palGraph.states.state_pal_walk ||
+      !palFirstPersonCondition || !palGraph.states.state_pal_walk || palGraph.states.state_pal_walk.animations?.[0] !== 'animation.player.player.pal_walk' ||
       palResult.controllers[0].priority !== 1000 ||
-      palResult.controllers[0].animationLoopOverrides?.['animation.fixture.pal_walk'] !== true ||
+      palResult.controllers[0].animationLoopOverrides?.['animation.player.player.pal_walk'] !== true ||
       Object.values(palGraph.states).some((state) => state.blend_transition !== undefined)) {
     throw new Error('PAL movement/first-person predicates or factory priority semantics were not preserved: ' + JSON.stringify(palGraph));
   }

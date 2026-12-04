@@ -16,6 +16,8 @@ export interface ControllerSignals {
   bytecodeClasses?: JvmClassIR[];
   /** Exact player rig classes recovered from archive evidence. */
   playerClassNames?: string[];
+  /** Canonical Java animation id -> exported Bedrock animation id after player rig renaming. */
+  sourceClipIdToExportedClipId?: Record<string, string>;
 }
 
 export interface SynthesizedController {
@@ -142,7 +144,11 @@ interface RawAnimationFieldBinding {
   loopOverride?: boolean | 'hold_on_last_frame';
 }
 
-function resourceLocationToClipId(resourceLocation: string, known: Set<string>): string | null {
+function resourceLocationToClipId(
+  resourceLocation: string,
+  known: Set<string>,
+  sourceClipIdToExportedClipId: Record<string, string> = {},
+): string | null {
   const trimmed = resourceLocation.trim();
   const separator = trimmed.indexOf(':');
   if (separator <= 0) return known.has(trimmed) ? trimmed : null;
@@ -154,12 +160,18 @@ function resourceLocationToClipId(resourceLocation: string, known: Set<string>):
     `animation.${namespace}.${dottedPath}`,
     `animation.${namespace}.${basename}`,
   ];
-  for (const candidate of exactCandidates) if (known.has(candidate)) return candidate;
-  const matches = [...known].filter((clipId) =>
+  for (const candidate of exactCandidates) {
+    const exported = sourceClipIdToExportedClipId[candidate];
+    if (exported && known.has(exported)) return exported;
+    if (known.has(candidate)) return candidate;
+  }
+  const sourceMatches = [...new Set([...Object.keys(sourceClipIdToExportedClipId), ...known])].filter((clipId) =>
     clipId.includes(`.${namespace}.`) &&
     (clipId.endsWith(`.${dottedPath}`) || clipId.endsWith(`.${basename}`)),
   );
-  return matches.length === 1 ? matches[0] : null;
+  const exportedMatches = [...new Set(sourceMatches.map((sourceId) => sourceClipIdToExportedClipId[sourceId] ?? sourceId))]
+    .filter((clipId) => known.has(clipId));
+  return exportedMatches.length === 1 ? exportedMatches[0] : null;
 }
 
 /**
@@ -170,6 +182,7 @@ function resourceLocationToClipId(resourceLocation: string, known: Set<string>):
 function recoverRawAnimationFieldBindings(
   classes: JvmClassIR[],
   knownClips: Set<string>,
+  sourceClipIdToExportedClipId: Record<string, string> = {},
 ): Map<string, RawAnimationFieldBinding> {
   const bindings = new Map<string, RawAnimationFieldBinding>();
   const staticStringFields = new Map<string, string>();
@@ -248,7 +261,7 @@ function recoverRawAnimationFieldBindings(
           ['thenPlay', 'thenLoop', 'thenPlayAndHold', 'thenPlayXTimes', 'thenWait', 'then'].includes(String(entry.constant?.name ?? '')),
         );
         if (resourceLocations.length !== 1 || stageCalls.length !== 1) continue;
-        const clipId = resourceLocationToClipId(resourceLocations[0], knownClips);
+        const clipId = resourceLocationToClipId(resourceLocations[0], knownClips, sourceClipIdToExportedClipId);
         if (!clipId) continue;
         const stageName = String(stageCalls[0].constant?.name ?? '');
         let loopOverride: boolean | 'hold_on_last_frame' | undefined;
@@ -661,6 +674,7 @@ function recoverLambdaStates(
   controller: JvmClassIR,
   byName: Map<string, JvmClassIR>,
   knownClips: Set<string>,
+  sourceClipIdToExportedClipId: Record<string, string> = {},
 ): Array<{
   initialState: string; states: Record<string, unknown>; stateNames: string[];
   sourceMethod: string; controllerName: string; transitionTicks?: number; priority?: number;
@@ -670,7 +684,7 @@ function recoverLambdaStates(
     sourceMethod: string; controllerName: string; transitionTicks?: number; priority?: number;
     animationLoopOverrides: Record<string, boolean | 'hold_on_last_frame'>;
   }> = [];
-  const rawAnimationFields = recoverRawAnimationFieldBindings([...byName.values()], knownClips);
+  const rawAnimationFields = recoverRawAnimationFieldBindings([...byName.values()], knownClips, sourceClipIdToExportedClipId);
   const seenMethods = new Set<string>();
   for (const registrationMethod of controller.methods) {
     for (const target of lambdaTargets(registrationMethod)) {
@@ -811,7 +825,7 @@ export function synthesizeAnimationControllersFromBytecode(
       candidate.methods.some((method) => [...method.calls, ...method.fieldAccesses].some((reference) => reference.owner === item.name)),
     );
     if (enumCandidates.length === 0) {
-      const lambdaGraphs = recoverLambdaStates(candidate, byName, knownClips);
+      const lambdaGraphs = recoverLambdaStates(candidate, byName, knownClips, signals.sourceClipIdToExportedClipId);
       const ownerId = ownerForController(candidate, mobIds, signals.entityClasses ?? [], signals.playerClassNames ?? []);
       if (lambdaGraphs.length > 0 && ownerId) {
         const modId = ownerId.split(':')[0] || 'java_mod';

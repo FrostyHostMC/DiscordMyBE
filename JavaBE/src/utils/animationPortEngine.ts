@@ -835,6 +835,9 @@ export function portMobAndPlayerAnimations(
     controllerClasses: controllerSignals?.controllerClasses,
     stateMachineClasses: controllerSignals?.stateMachineClasses,
     animationIds: collectedAnimationIds,
+    sourceClipIdToExportedClipId: Object.fromEntries(
+      Object.entries(playerRigBridge.sourceClipIdByPlayerClipId).map(([playerClipId, sourceClipId]) => [sourceClipId, playerClipId]),
+    ),
     bytecodeClasses: controllerSignals?.bytecodeClasses,
     entityClasses: controllerSignals?.entityClasses,
     playerClassNames: playerEvidence.playerModelClasses,
