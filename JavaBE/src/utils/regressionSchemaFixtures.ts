@@ -32,6 +32,7 @@ import { buildPlayerClientEntity } from '@/utils/playerClientEntity';
 import { runPortValidation } from '@/utils/packPortValidator';
 import type { ExtractedZipEntry } from '@/utils/zip';
 import { runUniversalAnimationDiscovery } from '@/utils/universalAnimationDiscovery';
+import { separatePlayerRootTracks } from '@/utils/playerAnimationSourceAdapter';
 
 /**
  * Conversion-specific regression fixtures for the content-log error classes.
@@ -2444,7 +2445,20 @@ export function measurePalPlayerAnimatorFormat(): RegressionFixtureResult {
   const itemVector = Array.isArray(itemPosition) ? itemPosition : itemPosition?.post;
   const capePosition = bones.cape?.position?.['1'];
   const capeVector = Array.isArray(capePosition) ? capePosition : capePosition?.post;
+  const nativePalClips = {
+    'animation.demo.pal_native': {
+      loop: true,
+      animation_length: 1,
+      bones: {
+        body: { position: { '0': [0, 0, 0], '1': [0, 2, 0] }, rotation: { '0': [0, 0, 0], '1': [0, 20, 0] } },
+        torso: { rotation: { '0': [0, 0, 0], '1': [15, 0, 0] } },
+      },
+    },
+  } as any;
+  const nativePalSeparated = separatePlayerRootTracks(nativePalClips, 'player-animation-library');
+  const nativePalClip = nativePalSeparated.clips['animation.demo.pal_native'];
   const checks: RegressionAssertion[] = [
+    { label: 'PAL native BODY root and TORSO tracks remain separate on the Bedrock player rig', expected: 'BODY position -> root; TORSO rotation remains torso; unsafe root rotation withheld', actual: JSON.stringify(nativePalClip?.bones ?? null), passed: Boolean(nativePalClip?.bones?.root?.position) && !nativePalClip?.bones?.body && Boolean(nativePalClip?.bones?.torso?.rotation) && !nativePalClip?.bones?.root?.rotation },
     { label: 'PAL player_animations path is discovered as a player source', expected: 'one player-owned clip', actual: String(Object.keys(playerClips).length), passed: Object.keys(playerClips).length === 1 },
     { label: 'cape and held-item transforms are preserved', expected: 'cape, right_item, left_item', actual: ['cape', 'right_item', 'left_item'].filter((key) => Boolean(bones[key])).join(', ') || 'none', passed: ['cape', 'right_item', 'left_item'].every((key) => Boolean(bones[key])) },
     { label: 'held-item Y/Z position axes match PAL conversion', expected: '[-16, 48, -32]', actual: JSON.stringify(itemVector ?? null), passed: Array.isArray(itemVector) && Math.abs(itemVector[0] + 16) < 0.01 && Math.abs(itemVector[1] - 48) < 0.01 && Math.abs(itemVector[2] + 32) < 0.01 },

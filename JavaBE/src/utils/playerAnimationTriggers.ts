@@ -243,7 +243,7 @@ function hasPalPlayerAnimationNamespace(entries: ExtractedZipEntry[]): boolean {
   });
 }
 
-function hasPalPlayerAnimationProfile(entries: ExtractedZipEntry[]): boolean {
+export function hasPalPlayerAnimationProfile(entries: ExtractedZipEntry[]): boolean {
   const hasAssets = hasPalPlayerAnimationNamespace(entries);
   if (!hasAssets) return false;
   return entries.some((entry) => {
