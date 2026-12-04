@@ -23,6 +23,8 @@ export interface SynthesizedController {
   controllerId: string;
   ownerId: string;
   sourceClass: string;
+  /** PAL animation-layer priority; larger values are evaluated later and can override lower layers. */
+  priority?: number;
   kind: 'animation-controller' | 'state-machine';
   states: string[];
   json: string;
@@ -63,9 +65,9 @@ function enumStateNames(item: JvmClassIR): string[] {
 }
 
 function lambdaTargets(method: JvmMethodIR): Array<{
-  owner: string; name: string; descriptor?: string; controllerName: string; transitionTicks?: number;
+  owner: string; name: string; descriptor?: string; controllerName: string; transitionTicks?: number; priority?: number;
 }> {
-  const targets = new Map<string, { owner: string; name: string; descriptor?: string; controllerName: string; transitionTicks?: number }>();
+  const targets = new Map<string, { owner: string; name: string; descriptor?: string; controllerName: string; transitionTicks?: number; priority?: number }>();
   for (let index = 0; index < method.instructions.length; index++) {
     const instruction = method.instructions[index];
     const bootstrap = instruction.constant?.bootstrapMethod;
@@ -75,26 +77,34 @@ function lambdaTargets(method: JvmMethodIR): Array<{
       if (argument.kind !== 'MethodHandle' || !reference?.owner || !reference.name) continue;
       let controllerName = '';
       let transitionTicks: number | undefined;
+      let priority: number | undefined;
       // PAL's registerFactory(id, priority, factory) takes a priority integer, not a
-      // transition duration. Do not turn values such as 1000 into a 50-second Bedrock blend.
+      // transition duration. Preserve it for layer ordering; never turn 1000 into a 50-second blend.
       const isFactoryRegistration = method.instructions.slice(index + 1, index + 7)
         .some((candidate) => String(candidate.constant?.name ?? '').toLowerCase() === 'registerfactory');
       for (let previous = index - 1; previous >= 0 && previous >= index - 12; previous--) {
         const candidate = method.instructions[previous];
         const value = candidate.constant?.value;
+        const numeric = typeof value === 'number' && Number.isFinite(value)
+          ? value
+          : candidate.opcode >= 0x02 && candidate.opcode <= 0x08
+            ? candidate.opcode - 0x03
+            : candidate.opcode === 0x10 || candidate.opcode === 0x11
+              ? candidate.operands[0]
+              : candidate.opcode === 0x0b || candidate.opcode === 0x0e
+                ? 0
+                : candidate.opcode === 0x0c || candidate.opcode === 0x0f
+                  ? 1
+                  : candidate.opcode === 0x0d
+                    ? 2
+                    : undefined;
         if (!controllerName && candidate.mnemonic.startsWith('ldc') && typeof value === 'string') controllerName = value;
-        if (!isFactoryRegistration && transitionTicks === undefined) {
-          if (typeof value === 'number' && Number.isFinite(value)) transitionTicks = value;
-          else if (candidate.opcode >= 0x02 && candidate.opcode <= 0x08) transitionTicks = candidate.opcode - 0x03;
-          else if (candidate.opcode === 0x10 || candidate.opcode === 0x11) transitionTicks = candidate.operands[0];
-          else if (candidate.opcode === 0x0b || candidate.opcode === 0x0e) transitionTicks = 0;
-          else if (candidate.opcode === 0x0c || candidate.opcode === 0x0f) transitionTicks = 1;
-          else if (candidate.opcode === 0x0d) transitionTicks = 2;
-        }
-        if (controllerName && (transitionTicks !== undefined || isFactoryRegistration)) break;
+        if (isFactoryRegistration && priority === undefined && numeric !== undefined) priority = numeric;
+        if (!isFactoryRegistration && transitionTicks === undefined && numeric !== undefined) transitionTicks = numeric;
+        if (controllerName && (isFactoryRegistration ? priority !== undefined : transitionTicks !== undefined)) break;
       }
-      const target = { owner: reference.owner, name: reference.name, descriptor: reference.descriptor, controllerName: controllerName || reference.name, transitionTicks };
-      targets.set(target.owner + '#' + target.name + '#' + (target.descriptor ?? '') + '#' + target.controllerName, target);
+      const target = { owner: reference.owner, name: reference.name, descriptor: reference.descriptor, controllerName: controllerName || reference.name, transitionTicks, priority };
+      targets.set(target.owner + '#' + target.name + '#' + (target.descriptor ?? '') + '#' + target.controllerName + '#' + (target.priority ?? ''), target);
     }
   }
   return [...targets.values()];
@@ -482,16 +492,16 @@ function recoverLambdaStates(
   knownClips: Set<string>,
 ): Array<{
   initialState: string; states: Record<string, unknown>; stateNames: string[];
-  sourceMethod: string; controllerName: string; transitionTicks?: number;
+  sourceMethod: string; controllerName: string; transitionTicks?: number; priority?: number;
 }> {
   const graphs: Array<{
     initialState: string; states: Record<string, unknown>; stateNames: string[];
-    sourceMethod: string; controllerName: string; transitionTicks?: number;
+    sourceMethod: string; controllerName: string; transitionTicks?: number; priority?: number;
   }> = [];
   const seenMethods = new Set<string>();
   for (const registrationMethod of controller.methods) {
     for (const target of lambdaTargets(registrationMethod)) {
-      const targetKey = target.owner + '#' + target.name + '#' + (target.descriptor ?? '') + '#' + target.controllerName;
+      const targetKey = target.owner + '#' + target.name + '#' + (target.descriptor ?? '') + '#' + target.controllerName + '#' + (target.priority ?? '');
       if (seenMethods.has(targetKey)) continue;
       seenMethods.add(targetKey);
       const lambdaClass = byName.get(target.owner);
@@ -533,7 +543,7 @@ function recoverLambdaStates(
       (states.default as { transitions: Array<Record<string, string>> }).transitions = transitions;
       graphs.push({
         initialState: 'default', states, stateNames, sourceMethod: target.name,
-        controllerName: target.controllerName, transitionTicks: target.transitionTicks,
+        controllerName: target.controllerName, transitionTicks: target.transitionTicks, priority: target.priority,
       });
     }
   }
@@ -569,6 +579,30 @@ function ownerForController(controller: JvmClassIR, mobIds: string[], summaries:
  * Unknown Java predicates or dynamic state dispatch are retained as withheld diagnostics rather
  * than replaced with periodic or guessed Molang conditions.
  */
+/** Order player controllers like PAL's AnimationStack: low priorities first, high last.
+ * For equal explicit PAL priorities, the first-registered layer is highest, so it must be emitted last.
+ */
+export function orderPlayerAnimationControllerIds(
+  controllerIds: string[],
+  controllers: SynthesizedController[],
+): string[] {
+  const metadata = new Map<string, { priority: number; sourceOrder: number }>();
+  controllers.forEach((controller, sourceOrder) => {
+    if (controller.ownerId === 'player' && controller.priority !== undefined && Number.isFinite(controller.priority)) {
+      metadata.set(controller.controllerId, { priority: controller.priority, sourceOrder });
+    }
+  });
+  return controllerIds
+    .map((id, originalOrder) => ({ id, originalOrder, meta: metadata.get(id) }))
+    .sort((left, right) => {
+      const priorityDelta = (left.meta?.priority ?? 0) - (right.meta?.priority ?? 0);
+      if (priorityDelta !== 0) return priorityDelta;
+      if (left.meta && right.meta) return right.meta.sourceOrder - left.meta.sourceOrder;
+      return left.originalOrder - right.originalOrder;
+    })
+    .map((entry) => entry.id);
+}
+
 export function synthesizeAnimationControllersFromBytecode(
   mobIds: string[],
   signals: ControllerSignals = {},
@@ -619,6 +653,7 @@ export function synthesizeAnimationControllersFromBytecode(
           files[filePath] = json;
           controllers.push({
             filePath, controllerId, ownerId, sourceClass: candidate.name,
+            priority: lambdaGraph.priority,
             kind: 'animation-controller', states: lambdaGraph.stateNames, json,
           });
           controllerIdsByOwner[ownerId] = [...(controllerIdsByOwner[ownerId] ?? []), controllerId];

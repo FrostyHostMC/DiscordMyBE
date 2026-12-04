@@ -12,7 +12,7 @@ const server = await createServer({
 });
 
 try {
-  const { synthesizeAnimationControllersFromBytecode } =
+  const { synthesizeAnimationControllersFromBytecode, orderPlayerAnimationControllerIds } =
     await server.ssrLoadModule('/src/utils/animationControllerSynthesizer.ts');
 
   const field = (owner, name) => ({
@@ -389,8 +389,20 @@ try {
   const palFirstPersonCondition = palConditions.find((condition) => String(condition).includes('query.is_first_person'));
   if (!palWalkCondition || !String(palWalkCondition).includes('> 0.015') ||
       !palFirstPersonCondition || !palGraph.states.state_pal_walk ||
+      palResult.controllers[0].priority !== 1000 ||
       Object.values(palGraph.states).some((state) => state.blend_transition !== undefined)) {
     throw new Error('PAL movement/first-person predicates or factory priority semantics were not preserved: ' + JSON.stringify(palGraph));
+  }
+  const orderedPalLayers = orderPlayerAnimationControllerIds(
+    ['player_base', 'pal_high_first', 'pal_low', 'pal_high_second'],
+    [
+      { controllerId: 'pal_high_first', ownerId: 'player', priority: 1000 },
+      { controllerId: 'pal_high_second', ownerId: 'player', priority: 1000 },
+      { controllerId: 'pal_low', ownerId: 'player', priority: 10 },
+    ],
+  );
+  if (orderedPalLayers.join(',') !== 'player_base,pal_low,pal_high_second,pal_high_first') {
+    throw new Error('PAL priority and first-registered tie-break were not applied to Bedrock controller order: ' + orderedPalLayers.join(','));
   }
 
   console.log('[PASS] JVM enum states, GeckoLib lambdas, and PAL factory handlers preserve branch guards, exact clip bindings, unique identity, transition timing, and player ownership.');

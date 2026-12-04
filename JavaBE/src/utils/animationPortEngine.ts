@@ -19,6 +19,7 @@ import {
 } from '@/utils/advancedMolangTranslator';
 import {
   synthesizeAnimationControllersFromBytecode,
+  orderPlayerAnimationControllerIds,
   type ControllerSignals,
 } from '@/utils/animationControllerSynthesizer';
 import { inferMobBehaviorProfiles } from '@/utils/mobBehaviorProfiles';
@@ -906,6 +907,10 @@ export function portMobAndPlayerAnimations(
       }
     }
   }
+  // PAL layers are evaluated from low priority to high priority; later controllers override
+  // earlier ones. Preserve explicit factory priorities and PAL's first-registered tie-break.
+  const orderedPlayerControllerIds = orderPlayerAnimationControllerIds(playerControllerIds, controllerSynthesis.controllers);
+  playerControllerIds.splice(0, playerControllerIds.length, ...orderedPlayerControllerIds);
   if (playerControllerIds.length > playerControllerCountBeforeLateDiscovery || (hasPlayerOwnership && !playerWiring)) {
     const updatedWiring = buildPlayerClientEntity({
       portedClips: playerRigBridge.clips,
