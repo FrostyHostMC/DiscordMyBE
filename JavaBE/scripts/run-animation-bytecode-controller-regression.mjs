@@ -332,11 +332,11 @@ try {
   // explicitly exposed by the library.
   const palLayerRegistration = methodIR('registerPalLayer', [
     ins(0, 'ldc', 0x12, string('demo:locomotion')),
-    ins(1, 'sipush', 0x11, undefined),
-    { ...ins(2, 'invokedynamic', 0xba, { index: 30, tag: 18, kind: 'InvokeDynamic', bootstrapMethod: { arguments: [{
+    { ...ins(1, 'sipush', 0x11, undefined), operands: [1000] },
+    ins(2, 'invokedynamic', 0xba, { index: 30, tag: 18, kind: 'InvokeDynamic', bootstrapMethod: { arguments: [{
       index: 31, tag: 15, kind: 'MethodHandle',
       reference: { index: 32, tag: 10, kind: 'Methodref', owner: 'fixture.PalController', name: 'lambda$palHandler$0', descriptor: '(Lcom/zigythebird/playeranimcore/animation/AnimationData;)V' },
-    }] } }), operands: [1000] },
+    }] } }),
     ins(5, 'invokeinterface', 0xb9, { ...method('com.zigythebird.playeranim.api.PlayerAnimationFactory$FactoryHolder', 'registerFactory'), descriptor: '(Lnet/minecraft/resources/Identifier;ILcom/zigythebird/playeranim/api/PlayerAnimationFactory;)V' }),
     ins(9, 'return', 0xb1),
   ], [block(0, [0,1,2,5,9])], [method('com.zigythebird.playeranim.api.PlayerAnimationFactory$FactoryHolder', 'registerFactory')]);
