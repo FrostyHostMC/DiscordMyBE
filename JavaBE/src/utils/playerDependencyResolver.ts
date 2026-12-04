@@ -258,7 +258,11 @@ export function resolvePlayerDependencies(input: {
   const log = (line: string) => input.onLog?.(line);
   const files = input.resourcePackFiles;
   const sourceProfiles = new Set(input.sourceProfiles ?? []);
-  const hasSeriousPlayerAnimationsSource = sourceProfiles.has('Serious Player Animations 1.1.0') || sourceProfiles.has('Serious Player Animations 1.1.1');
+  const hasSeriousPlayerAnimationsSource =
+    sourceProfiles.has('Serious Player Animations 1.1.0') ||
+    sourceProfiles.has('Serious Player Animations 1.1.1') ||
+    sourceProfiles.has('Serious Player Animations 1.1.1 (verified Java mod)') ||
+    sourceProfiles.has('Serious Player Animations resource-pack contract (1.1.x-compatible)');
   const baselineForVariable = (name: string) =>
     name.startsWith('spa_') && !hasSeriousPlayerAnimationsSource
       ? undefined
