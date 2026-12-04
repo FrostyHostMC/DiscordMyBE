@@ -196,11 +196,9 @@ export const PLAYER_SCOPE_VARIABLE_EXPRESSIONS: Record<string, {
     evidence: 'Main-hand item-use interval reconstructed from the documented remaining/max use-duration queries.',
     always: true
   },
-  // Serious Player Animations 1.1.0 mirrors its Java fields: lastPos and prevbyaw both start at zero.
-  spa_move_speed: {
-    expression: 'query.modified_move_speed',
-    evidence: 'Bedrock player query.modified_move_speed is available in player animation scope; used as a safe movement magnitude where query.position_delta has no actor context on affected clients.',
-  },
+  // Serious Player Animations 1.1.0 mirrors its Java prevbyaw field, which starts at zero.
+  // Horizontal move speed is calculated from query.position_delta directly in the animation
+  // controller; it must not be approximated with the player's walk-speed attribute.
   spa_turn_delta: {
     expression: 'query.body_y_rotation - variable.spa_previous_body_yaw',
     evidence: 'SeriousPlayerAnimationsMixin.animate(): turn = byaw - prevbyaw',
