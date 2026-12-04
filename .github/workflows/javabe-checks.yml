@@ -51,6 +51,8 @@ jobs:
         run: echo "SERIOUS_PLAYER_ANIMATIONS_SOURCE=$GITHUB_WORKSPACE/source-serious-player-animations/fabric/src/main/java/net/mcvader/seriousplayeranimations/mixin/SeriousPlayerAnimationsMixin.java" >> "$GITHUB_ENV"
       - name: Run player Molang baseline regression
         run: node scripts/run-player-baseline-regression.mjs
+      - name: Verify exported player package baseline, perspective isolation and controller reachability
+        run: node scripts/run-player-package-safety-regression.mjs
       - name: Verify universal animation export has no arbitrary clip ceiling
         run: node scripts/run-animation-scale-regression.mjs
       - name: Verify JVM bytecode animation controller reconstruction
