@@ -286,7 +286,7 @@ function hasSeriousPlayerAnimationsResourcePackProfile(
     'shield_sneak',
   ]);
   const paths = new Set(entries.map((entry) =>
-    entry.path.replace(/\\/g, '/').toLowerCase().split('/').pop()?.replace(/\\.json$/i, '') ?? '',
+    entry.path.replace(/\\/g, '/').toLowerCase().split('/').pop()?.replace(/\.json$/i, '') ?? '',
   ));
   const clipNames = new Set(Object.entries(clips).map(([clipId]) => {
     const sourceId = sourceClipIdsByClipId[clipId] ?? clipId;
