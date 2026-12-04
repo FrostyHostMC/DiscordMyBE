@@ -653,7 +653,7 @@ try {
       { id: 'full-converter-emits-nonempty-mcaddon', expected: 'non-empty .mcaddon', actual: addonBytes.byteLength, passed: addonBytes.byteLength > 0 },
       { id: 'full-converter-emits-resource-pack-manifest', expected: true, actual: Boolean(resourceManifest), passed: Boolean(resourceManifest) },
       { id: 'full-converter-emits-behavior-pack-manifest', expected: true, actual: Boolean(behaviorManifest), passed: Boolean(behaviorManifest) },
-      { id: 'full-converter-preserves-serious-player-source-profile', expected: 'Serious Player Animations 1.1.1', actual: fullResult.playerTriggers?.sourceProfile ?? 'missing', passed: fullResult.playerTriggers?.sourceProfile === 'Serious Player Animations 1.1.1' },
+      { id: 'full-converter-preserves-serious-player-source-profile', expected: 'Serious Player Animations 1.1.1 (verified Java mod)', actual: fullResult.playerTriggers?.sourceProfile ?? 'missing', passed: fullResult.playerTriggers?.sourceProfile === 'Serious Player Animations 1.1.1 (verified Java mod)' },
       { id: 'full-converter-registers-all-nine-supplied-player-clips', expected: 9, actual: fullResult.playerEntityWiring?.clipsRegistered ?? -1, passed: fullResult.playerEntityWiring?.clipsRegistered === 9 },
       { id: 'full-converter-activates-eight-safe-java-used-player-clips', expected: 8, actual: fullResult.playerEntityWiring?.clipsActivated ?? -1, passed: fullResult.playerEntityWiring?.clipsActivated === 8 },
       { id: 'full-converter-withholds-only-the-unreferenced-running-definition', expected: 1, actual: deliberatelyInactive, passed: deliberatelyInactive.length === 1 && deliberatelyInactive.some((id) => id.includes('running')) && !deliberatelyInactive.some((id) => id.includes('walking_backwards')) },
