@@ -301,8 +301,8 @@ try {
     const lambdaTransitions = lambdaGraph.states.default.transitions;
     const actualConditions = lambdaTransitions.map((item) => Object.values(item)[0]);
     const expectedConditions = entry.controllerId.includes('attack_controller')
-      ? ['(query.is_moving) && (query.is_sprinting)', '(query.is_moving) && (!query.is_sprinting)', '(!query.is_moving)']
-      : ['(query.is_moving)', '(!query.is_moving)'];
+      ? ['(query.is_moving) && (query.is_sprinting)', '(query.is_moving) && (!(query.is_sprinting))', '(!(query.is_moving))']
+      : ['(query.is_moving)', '(!(query.is_moving))'];
     if (lambdaGraph.initial_state !== 'default' ||
         expectedConditions.some((condition) => !actualConditions.includes(condition))) {
       throw new Error('Lambda branch predicates did not become ordered Bedrock state transitions: ' + JSON.stringify(actualConditions));
@@ -319,8 +319,8 @@ try {
         return defaultTransitions.find((transition) => Object.prototype.hasOwnProperty.call(transition, stateName))?.[stateName];
       };
       if (conditionFor('animation.fixture.attack') !== '(query.is_moving) && (query.is_sprinting)' ||
-          conditionFor('animation.fixture.walk') !== '(query.is_moving) && (!query.is_sprinting)' ||
-          conditionFor('animation.fixture.attack_idle') !== '(!query.is_moving)') {
+          conditionFor('animation.fixture.walk') !== '(query.is_moving) && (!(query.is_sprinting))' ||
+          conditionFor('animation.fixture.attack_idle') !== '(!(query.is_moving))') {
         throw new Error('Compound Java state predicates were not reconstructed across basic-block paths.');
       }
     }
