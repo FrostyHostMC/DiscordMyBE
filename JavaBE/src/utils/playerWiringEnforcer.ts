@@ -1,7 +1,11 @@
 import { isKnownVanillaPlayerAnimationReference } from '@/utils/clientEntitySchema';
 import { safeFileId } from '@/utils/bedrockIds';
 import { translateMolangExpression } from '@/utils/molangCompatibility';
-import { findPlayerClientEntityPath } from '@/utils/vanillaPlayerBaseline';
+import {
+  ENGINE_PROVIDED_MOLANG_VARIABLES,
+  VANILLA_PLAYER_ANIMATIONS,
+  findPlayerClientEntityPath,
+} from '@/utils/vanillaPlayerBaseline';
 
 /**
  * Active player wiring enforcement.
@@ -98,6 +102,43 @@ function parseJson(raw: string | Uint8Array | undefined): Record<string, unknown
   } catch {
     return null;
   }
+}
+
+function collectVariableDefinitions(description: Record<string, unknown>): Set<string> {
+  const names = new Set<string>(ENGINE_PROVIDED_MOLANG_VARIABLES);
+  const scripts = isRecord(description.scripts) ? description.scripts : {};
+  const declared = isRecord(scripts.variables) ? Object.keys(scripts.variables) : [];
+  for (const key of declared) names.add(key.replace(/^variable\\./, ''));
+  for (const field of ['initialize', 'pre_animation']) {
+    const raw = scripts[field];
+    const statements = Array.isArray(raw) ? raw : typeof raw === 'string' ? [raw] : [];
+    for (const statement of statements) {
+      if (typeof statement !== 'string') continue;
+      for (const match of statement.matchAll(/\\b(?:variable|v)\\.([a-zA-Z0-9_]+)\\s*=(?!=)/g)) {
+        names.add(String(match[1]));
+      }
+    }
+  }
+  return names;
+}
+
+function collectStrings(node: unknown, output: string[] = []): string[] {
+  if (typeof node === 'string') output.push(node);
+  else if (Array.isArray(node)) for (const entry of node) collectStrings(entry, output);
+  else if (isRecord(node)) for (const value of Object.values(node)) collectStrings(value, output);
+  return output;
+}
+
+function transitionEntries(state: unknown): Array<[string, string]> {
+  if (!isRecord(state) || !Array.isArray(state.transitions)) return [];
+  const result: Array<[string, string]> = [];
+  for (const transition of state.transitions) {
+    if (!isRecord(transition)) continue;
+    for (const [target, condition] of Object.entries(transition)) {
+      if (typeof condition === 'string') result.push([target, condition]);
+    }
+  }
+  return result;
 }
 
 function lastSegment(identifier: string): string {
@@ -234,6 +275,20 @@ export function enforcePlayerWiring(input: {
   const animations: Record<string, unknown> = isRecord(description.animations) ? description.animations : {};
   const scripts: Record<string, unknown> = isRecord(description.scripts) ? description.scripts : {};
   const animate: unknown[] = Array.isArray(scripts.animate) ? [...scripts.animate] : [];
+  const baselineAliasesMissing = Object.entries(VANILLA_PLAYER_ANIMATIONS)
+    .filter(([alias, identifier]) => animations[alias] !== identifier)
+    .map(([alias, identifier]) => `${alias} → ${identifier}`);
+  if (baselineAliasesMissing.length > 0) {
+    report.blocking.push(`The vanilla player animation baseline is incomplete: ${baselineAliasesMissing.slice(0, 8).join(', ')}.`);
+  }
+  if (!animate.some((entry) => entry === 'root' || (isRecord(entry) && 'root' in entry))) {
+    report.blocking.push('The vanilla player root animation controller is not activated by scripts.animate.');
+  }
+  const renderControllerRefsAtEntry = collectRenderControllerRefs(description.render_controllers);
+  if (!renderControllerRefsAtEntry.includes('controller.render.player.first_person')) {
+    report.blocking.push('The vanilla first-person render controller is not bound to minecraft:player.');
+  }
+  const declaredPlayerVariables = collectVariableDefinitions(description);
   const usedShortNames = new Set(Object.keys(animations));
   const registeredIds = new Set(
     Object.values(animations).filter((value): value is string => typeof value === 'string'),
@@ -336,8 +391,59 @@ export function enforcePlayerWiring(input: {
     if (typeof definition.initial_state !== 'string' || !(definition.initial_state in states)) {
       report.controllerDefects.push(`${controllerId} declares no valid initial_state, so the engine has no starting state.`);
     }
+    const initialState = typeof definition.initial_state === 'string' ? definition.initial_state : '';
+    const reachable = new Set<string>();
+    const perspectiveByState = new Map<string, Set<'first' | 'third' | 'unknown'>>();
+    const queue: Array<{ state: string; perspective: 'first' | 'third' | 'unknown' }> = initialState
+      ? [{ state: initialState, perspective: 'unknown' }]
+      : [];
+    while (queue.length > 0) {
+      const current = queue.shift()!;
+      const stateViews = perspectiveByState.get(current.state) ?? new Set<'first' | 'third' | 'unknown'>();
+      if (stateViews.has(current.perspective)) continue;
+      stateViews.add(current.perspective);
+      perspectiveByState.set(current.state, stateViews);
+      reachable.add(current.state);
+      const currentState = states[current.state];
+      for (const [target, condition] of transitionEntries(currentState)) {
+        if (!(target in states)) {
+          report.controllerDefects.push(`${controllerId} state "${current.state}" transitions to missing state "${target}".`);
+          continue;
+        }
+        const lower = condition.toLowerCase();
+        const nextPerspective = /!\\s*(?:variable|query)\\.is_first_person/.test(lower)
+          ? 'third'
+          : /(?:variable|query)\\.is_first_person/.test(lower)
+            ? 'first'
+            : current.perspective;
+        queue.push({ state: target, perspective: nextPerspective });
+      }
+    }
     for (const [stateName, state] of Object.entries(states)) {
       const entries = isRecord(state) && Array.isArray(state.animations) ? state.animations : [];
+      if (entries.length > 0) {
+        if (!reachable.has(stateName)) {
+          report.controllerDefects.push(`${controllerId} animated state "${stateName}" is unreachable from initial_state "${initialState}".`);
+        }
+        const views = perspectiveByState.get(stateName) ?? new Set<'first' | 'third' | 'unknown'>(['unknown']);
+        if (views.has('unknown') || (views.has('first') && views.has('third'))) {
+          report.controllerDefects.push(`${controllerId} animated state "${stateName}" has no single proven first-/third-person gate; it could leak body animation into the first-person camera.`);
+        }
+      }
+      const stateVariables = isRecord(state) && isRecord(state.variables) ? Object.keys(state.variables) : [];
+      const stateDefined = new Set([...declaredPlayerVariables, ...stateVariables.map((key) => key.replace(/^variable\\./, ''))]);
+      for (const expression of collectStrings(state)) {
+        const translated = translateMolangExpression(expression, 'controller');
+        for (const unresolved of translated.unresolved) {
+          report.molangUnresolved.push(`${controllerId} state "${stateName}": ${unresolved.query} — ${unresolved.reason}`);
+        }
+        for (const match of expression.matchAll(/\\bvariable\\.([a-zA-Z0-9_]+)/g)) {
+          const variable = String(match[1]);
+          if (!stateDefined.has(variable)) {
+            report.molangUnresolved.push(`${controllerId} state "${stateName}": variable.${variable} is read but has no player-entity, controller-state, or verified engine declaration.`);
+          }
+        }
+      }
       for (const entry of entries) {
         const names = typeof entry === 'string'
           ? [entry]
@@ -362,6 +468,9 @@ export function enforcePlayerWiring(input: {
   }
   if (report.controllerDefects.length > 0) {
     report.blocking.push(`${report.controllerDefects.length} controller definition defect(s) stop the ported states from activating.`);
+  }
+  if (report.molangUnresolved.length > 0 && !report.blocking.some((finding) => finding.includes('Molang reference'))) {
+    report.blocking.push(`${report.molangUnresolved.length} unsupported Molang query/variable reference(s) remain in critical player wiring.`);
   }
 
   // 5. Geometry and render controllers the definition references.
