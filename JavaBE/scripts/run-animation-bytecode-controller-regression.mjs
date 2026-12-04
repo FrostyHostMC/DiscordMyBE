@@ -410,7 +410,7 @@ try {
   if (!palWalkCondition || !String(palWalkCondition).includes('> 0.015') ||
       !palFirstPersonCondition || !palGraph.states.state_pal_walk || palGraph.states.state_pal_walk.animations?.[0] !== 'animation.player.player.pal_walk' ||
       palControllerResult.priority !== 1000 ||
-      palResult.controllers[0].animationLoopOverrides?.['animation.player.player.pal_walk'] !== true ||
+      palControllerResult.animationLoopOverrides?.['animation.player.player.pal_walk'] !== true ||
       Object.values(palGraph.states).some((state) => state.blend_transition !== undefined)) {
     throw new Error('PAL movement/first-person predicates or factory priority semantics were not preserved: ' + JSON.stringify(palGraph));
   }
