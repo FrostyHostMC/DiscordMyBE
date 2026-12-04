@@ -42,6 +42,8 @@ export interface PlayerClipTrigger {
   /** Overlay clips run in a separate controller so they can blend with locomotion. */
   layer?: 'base' | 'overlay';
   note: string;
+  /** The source clip is intentionally withheld because its runtime condition has no safe Bedrock equivalent. */
+  deliberatelyInactive?: boolean;
   /** Explicit Java animation-layer priority recovered from the same bytecode method as this clip. */
   sourcePriority?: number;
   /** Java runtime API used to fire or stop this clip, when recovered. */
@@ -330,8 +332,15 @@ function seriousPlayerAnimationTrigger(
   const sourceLower = sourceClipId.toLowerCase();
   const tail = sourceLower.split(/[.:/]+/).pop() ?? sourceLower;
   const evidence = 'McVader34/Serious-Player-Animations 1.1.1 upstream source (JAR metadata version 1.1.0): SeriousPlayerAnimationsMixin.reloadAnimationVariables() and animate()';
-  const move = 'variable.spa_move_speed';
-  const backwards = 'variable.spa_moving_backwards';
+  // The upstream Java code measures per-tick horizontal displacement from lastPos, not
+  // the player's walk-speed attribute. query.position_delta is valid in player animation/
+  // controller expressions (but not in the player entity pre_animation script that produced the
+  // earlier content error).
+  const deltaX = 'query.position_delta(0)';
+  const deltaZ = 'query.position_delta(2)';
+  const move = `math.sqrt(${deltaX} * ${deltaX} + ${deltaZ} * ${deltaZ})`;
+  // Match the Java look vector: (cos(bodyYaw + 90), sin(bodyYaw + 90)). Molang trig is degrees.
+  const movingBackwards = `((${deltaX} * math.cos(query.body_y_rotation + 90.0)) + (${deltaZ} * math.sin(query.body_y_rotation + 90.0)) < 0.0)`;
   const notSneaking = '!query.is_sneaking';
   const shieldHeld = "(query.is_item_name_any('slot.weapon.mainhand', 'minecraft:shield') || query.is_item_name_any('slot.weapon.offhand', 'minecraft:shield'))";
   const base = {
@@ -364,7 +373,7 @@ function seriousPlayerAnimationTrigger(
       return {
         ...base,
         concept: 'moving',
-        condition: move + ' > 0.0 && ' + move + ' < 0.23 && !' + backwards + ' && ' + notSneaking,
+        condition: move + ' > 0.0 && ' + move + ' < 0.23 && !' + movingBackwards + ' && !query.is_sprinting && ' + notSneaking,
         status: 'mapped',
         note: 'Exact source state: horizontal speed below 0.23 blocks/tick, moving forward, and not sneaking.',
       };
@@ -372,15 +381,15 @@ function seriousPlayerAnimationTrigger(
       return {
         ...base,
         concept: 'moving',
-        condition: backwards + ' && ' + notSneaking,
+        condition: movingBackwards + ' && ' + notSneaking,
         status: 'mapped',
-        note: 'Exact source state: movement-vector dot look-vector is negative and the player is not sneaking.',
+        note: 'Exact source state reconstructed in the player animation-controller context: the horizontal position delta dotted with the body-yaw look vector is negative, and the player is not sneaking. query.position_delta is intentionally kept out of player pre_animation.',
       };
     case 'running':
       return {
         ...base,
         concept: 'sprinting',
-        condition: move + ' > 0.23 && query.is_sprinting && !' + backwards + ' && ' + notSneaking,
+        condition: move + ' > 0.23 && query.is_sprinting && !' + movingBackwards + ' && ' + notSneaking,
         status: 'mapped',
         note: 'Exact source state: speed above 0.23 blocks/tick, sprinting, moving forward, and not sneaking.',
       };
@@ -388,7 +397,7 @@ function seriousPlayerAnimationTrigger(
       return {
         ...base,
         concept: 'sneaking',
-        condition: 'query.is_sneaking && ' + move + ' == 0.0 && !' + backwards,
+        condition: 'query.is_sneaking && ' + move + ' == 0.0 && !' + movingBackwards,
         status: 'mapped',
         note: 'Exact source state: sneaking with no horizontal movement.',
       };
@@ -396,9 +405,17 @@ function seriousPlayerAnimationTrigger(
       return {
         ...base,
         concept: 'sneaking',
-        condition: 'query.is_sneaking && ' + move + ' > 0.0 && !' + backwards,
+        condition: 'query.is_sneaking && ' + move + ' > 0.0 && !' + movingBackwards,
         status: 'mapped',
         note: 'Exact source state: sneaking while moving forward.',
+      };
+    case 'walking_sneak_backwards':
+      return {
+        ...base,
+        concept: 'sneaking',
+        condition: 'query.is_sneaking && ' + move + ' > 0.0 && ' + movingBackwards,
+        status: 'mapped',
+        note: 'Exact source state: sneaking while the signed horizontal movement vector points behind the body-yaw look vector.',
       };
     case 'shield':
       return {

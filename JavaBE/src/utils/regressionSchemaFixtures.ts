@@ -1097,22 +1097,38 @@ export function measurePlayerClipActivationFallback(): RegressionFixtureResult {
       clipId: firstClip,
       shortName: 'ported_first_pose',
       concept: 'pose-overlay',
-      javaEvidence: 'no source trigger recovered',
-      status: 'unresolved' as const,
+      javaEvidence: 'source evidence establishes first-person-only activation but no narrower condition',
+      status: 'approximated' as const,
       scriptDriven: false,
       perspective: 'first' as const,
-      note: 'No trigger was recovered; use the documented perspective-only fallback.'
+      note: 'The source evidence establishes the view scope but no narrower condition; use the documented perspective-only fallback.'
     }, {
       clipId: thirdClip,
       shortName: 'ported_body_pose',
       concept: 'pose-overlay',
-      javaEvidence: 'no source trigger recovered',
-      status: 'unresolved' as const,
+      javaEvidence: 'source evidence establishes third-person-only activation but no narrower condition',
+      status: 'approximated' as const,
       scriptDriven: false,
       perspective: 'third' as const,
-      note: 'No trigger was recovered; use the documented perspective-only fallback.'
+      note: 'The source evidence establishes the view scope but no narrower condition; use the documented perspective-only fallback.'
     }],
     controllerIds: []
+  });
+  const unresolvedWiring = buildPlayerClientEntity({
+    portedClips: {
+      [firstClip]: { animation_length: 1, bones: { right_arm: { rotation: [0, 0, 0] } } },
+      [thirdClip]: { animation_length: 1, bones: { body: { rotation: [0, 0, 0] } } },
+    },
+    triggers: [{
+      clipId: firstClip, shortName: 'unresolved_first_pose', concept: 'pose-overlay',
+      javaEvidence: 'no source trigger recovered', status: 'unresolved' as const,
+      scriptDriven: false, perspective: 'first' as const, note: 'No source trigger was recovered.',
+    }, {
+      clipId: thirdClip, shortName: 'unresolved_body_pose', concept: 'pose-overlay',
+      javaEvidence: 'no source trigger recovered', status: 'unresolved' as const,
+      scriptDriven: false, perspective: 'third' as const, note: 'No source trigger was recovered.',
+    }],
+    controllerIds: [],
   });
   const resourcePackFiles: Record<string, PackFile> = {
     'animations/player.animation.json': JSON.stringify({
@@ -1151,6 +1167,14 @@ export function measurePlayerClipActivationFallback(): RegressionFixtureResult {
   const firstCondition = conditionFor('ported_first_pose');
   const thirdCondition = conditionFor('ported_body_pose');
   const checks: RegressionAssertion[] = [{
+    label: 'unresolved source clips remain registered but receive no perspective-only activation',
+    expected: '0 activated; both clips retained as unresolved',
+    actual: `${unresolvedWiring.report.clipsActivated} activated; unresolved=${unresolvedWiring.report.unresolvedClips.length}`,
+    passed: unresolvedWiring.report.clipsActivated === 0 &&
+      unresolvedWiring.report.unresolvedClips.includes(firstClip) &&
+      unresolvedWiring.report.unresolvedClips.includes(thirdClip) &&
+      unresolvedWiring.report.unconditionalClips.length === 0
+  }, {
     label: 'conditionless source clips still receive their documented activation fallback',
     expected: '2 activated, perspective-scoped clips',
     actual: `${wiring.report.clipsActivated} activated, ${wiring.report.unconditionalClips.length} continuous`,
@@ -1166,7 +1190,7 @@ export function measurePlayerClipActivationFallback(): RegressionFixtureResult {
     actual: `${validation.playerWiring.clipsWithoutActivationPath.length} without activation`,
     passed: validation.playerWiring.clipsWithoutActivationPath.length === 0
   }];
-  return build('player-clip-activation-fallback', 'Player animation activation fallback (unresolved triggers, perspective separation)', 'Animation', checks, [], ['Actual playback in a live Bedrock client is not measured by this structural fixture.'], started);
+  return build('player-clip-activation-fallback', 'Player animation activation fallback (evidence-backed perspective fallback; unresolved clips withheld)', 'Animation', checks, [], ['Actual playback in a live Bedrock client is not measured by this structural fixture.'], started);
 }
 
 /**
@@ -2278,8 +2302,7 @@ export function measureSeriousPlayerAnimationSourceAdapter(): RegressionFixtureR
   const hasVariable = (name: string, statements: string[]) => statements.some((statement) => statement.startsWith(`variable.${name} =`));
   const statementFor = (name: string) => preAnimation.find((statement) => statement.startsWith(`variable.${name} =`)) ?? '';
   const sourceMovementVariables = [
-    'spa_dx', 'spa_dz', 'spa_move_speed', 'spa_moving_backwards',
-    'spa_turn_delta', 'spa_last_x', 'spa_last_z', 'spa_previous_body_yaw',
+    'spa_turn_delta', 'spa_previous_body_yaw',
   ] as const;
   const sourceVariableTranslations = sourceMovementVariables.map((name) => {
     const baseline = PLAYER_SCOPE_VARIABLE_EXPRESSIONS[name];
@@ -2290,6 +2313,18 @@ export function measureSeriousPlayerAnimationSourceAdapter(): RegressionFixtureR
     return { name, unresolved: translated.unresolved, rejected: translated.rejected };
   });
   const locomotion = triggerReport.triggers.filter((trigger) => trigger.status === 'mapped');
+  const backwardTrigger = triggerReport.triggers.find((trigger) => trigger.sourceClipId === 'walking_backwards');
+  const walkingTrigger = triggerReport.triggers.find((trigger) => trigger.sourceClipId === 'walking');
+  const runningTrigger = triggerReport.triggers.find((trigger) => trigger.sourceClipId === 'running');
+  const baseStates = baseId ? baseDoc?.doc?.animation_controllers?.[baseId]?.states ?? {} : {};
+  const backwardStateEntry = Object.entries(baseStates).find(([, state]: [string, any]) =>
+    Array.isArray(state.animations) && state.animations.includes(backwardTrigger?.clipId),
+  );
+  const backwardGuard = backwardStateEntry
+    ? baseStates.base?.transitions?.find((transition: Record<string, string>) =>
+        Object.prototype.hasOwnProperty.call(transition, backwardStateEntry[0]),
+      )?.[backwardStateEntry[0]]
+    : undefined;
   const shieldIds = [
     'animation.seriousplayeranimations.shield',
     'animation.seriousplayeranimations.shield_sneak',
@@ -2305,10 +2340,10 @@ export function measureSeriousPlayerAnimationSourceAdapter(): RegressionFixtureR
     actual: assetOnlyReport.sourceProfileCandidate ?? `${assetOnlyReport.unresolved} unresolved clip(s)`,
     passed: !assetOnlyReport.sourceProfile && assetOnlyReport.sourceProfileCandidate?.includes('base Java mod JAR required') === true && assetOnlyReport.unresolved === assetOnlyReport.clipsInspected
   }, {
-    label: 'all six supplied locomotion clips receive source-derived conditions',
-    expected: 'idle, walk, backwards, sprint, sneak idle and sneak walk mapped',
-    actual: `${locomotion.length} mapped locomotion trigger(s)`,
-    passed: locomotion.length === 6 && locomotion.every((trigger) => Boolean(trigger.condition))
+    label: 'all source-derived locomotion clips receive exact movement guards',
+    expected: 'six source states mapped, including signed backwards walking',
+    actual: `${locomotion.length} mapped locomotion trigger(s); backwards=${backwardTrigger?.status ?? 'missing'}`,
+    passed: locomotion.length === 6 && locomotion.every((trigger) => Boolean(trigger.condition)) && backwardTrigger?.status === 'mapped' && Boolean(backwardGuard?.includes('query.position_delta(0)') && backwardGuard.includes('query.position_delta(2)') && backwardGuard.includes('math.cos(query.body_y_rotation + 90.0)'))
   }, {
     label: 'the extra animation.running definition is not falsely activated',
     expected: 'unreferenced source definition remains unresolved',
@@ -2326,42 +2361,44 @@ export function measureSeriousPlayerAnimationSourceAdapter(): RegressionFixtureR
     passed: controller.controllerIds.length === 2 && controllerDocs.length === 2 && Boolean(baseId && overlayId)
   }, {
     label: 'locomotion and shield states do not compete in the same controller',
-    expected: 'six locomotion clips in base; two shield clips in overlay',
+    expected: 'six supported locomotion clips in base; two shield clips in overlay',
     actual: `base=${baseStateClips.length}, overlay=${overlayStateClips.length}`,
-    passed: clipNames.filter((name) => name !== 'shield' && name !== 'shield_sneak').every((name) => baseStateClips.includes(`animation.seriousplayeranimations.${name}`)) &&
+    passed: clipNames.filter((name) => !['shield', 'shield_sneak'].includes(name)).every((name) => baseStateClips.includes(`animation.seriousplayeranimations.${name}`)) &&
       shieldIds.every((id) => overlayStateClips.includes(id)) &&
       shieldIds.every((id) => !baseStateClips.includes(id)) &&
       Boolean(javaRunningTrigger && baseStateClips.includes(javaRunningTrigger.clipId)) &&
       Boolean(unusedRunningTrigger && !baseStateClips.includes(unusedRunningTrigger.clipId))
   }, {
     label: 'all source-derived movement expressions are accepted in Bedrock player Molang scope',
-    expected: 'all eight expressions have no unresolved or rejected query references',
+    expected: 'all six expressions have no unresolved or rejected query references',
     actual: JSON.stringify(sourceVariableTranslations.filter((entry) => entry.unresolved.length > 0 || entry.rejected.length > 0)),
     passed: sourceVariableTranslations.every((entry) => entry.unresolved.length === 0 && entry.rejected.length === 0)
   }, {
-    label: 'the source movement and direction calculations are restored in player Molang scope',
-    expected: 'move speed, backward direction and turn delta expressions injected',
-    actual: ['spa_dx', 'spa_dz', 'spa_move_speed', 'spa_moving_backwards', 'spa_turn_delta', 'spa_last_x', 'spa_last_z', 'spa_previous_body_yaw'].filter((name) => hasVariable(name, preAnimation)).join(', ') || 'none',
-    passed: ['spa_dx', 'spa_dz', 'spa_move_speed', 'spa_moving_backwards', 'spa_turn_delta', 'spa_last_x', 'spa_last_z', 'spa_previous_body_yaw'].every((name) => hasVariable(name, preAnimation))
+    label: 'source body-turn inputs are restored without inventing a walk-speed proxy',
+    expected: 'body-yaw delta and previous body-yaw variables injected; no spa_move_speed variable',
+    actual: sourceMovementVariables.filter((name) => hasVariable(name, preAnimation)).join(', ') || 'none',
+    passed: sourceMovementVariables.every((name) => hasVariable(name, preAnimation)) && !hasVariable('spa_move_speed', preAnimation)
   }, {
-    label: 'the per-tick position and speed equations match the Java source state machine',
-    expected: 'dx/dz from current position minus prior position; speed is sqrt(dx² + dz²)',
-    actual: [statementFor('spa_dx'), statementFor('spa_dz'), statementFor('spa_move_speed')].filter(Boolean).join(' | ') || 'missing',
-    passed: statementFor('spa_dx').includes('query.position(0) - variable.spa_last_x') &&
-      statementFor('spa_dz').includes('query.position(2) - variable.spa_last_z') &&
-      statementFor('spa_move_speed').includes('math.sqrt(math.pow(variable.spa_dx, 2.0) + math.pow(variable.spa_dz, 2.0)')
+    label: 'signed position deltas are evaluated only in the player animation controller',
+    expected: 'controller guard uses position_delta; player pre_animation contains no position_delta',
+    actual: backwardGuard ?? 'missing backward controller guard',
+    passed: Boolean(backwardGuard?.includes('query.position_delta(0)') && backwardGuard.includes('query.position_delta(2)')) &&
+      !preAnimation.some((statement) => statement.includes('query.position_delta'))
   }, {
-    label: 'backward movement and turning equations match the Java source state machine',
-    expected: 'movement dot look direction < 0; body yaw minus previous body yaw',
-    actual: [statementFor('spa_moving_backwards'), statementFor('spa_turn_delta')].filter(Boolean).join(' | ') || 'missing',
-    passed: statementFor('spa_moving_backwards').includes('math.cos((query.body_y_rotation + 90.0)') &&
-      statementFor('spa_moving_backwards').includes('math.sin((query.body_y_rotation + 90.0)') &&
-      statementFor('spa_turn_delta').includes('query.body_y_rotation - variable.spa_previous_body_yaw')
+    label: 'forward walk and run preserve the source 0.23 horizontal-speed split',
+    expected: 'walking below 0.23; running above 0.23 while sprinting',
+    actual: `walking=${walkingTrigger?.condition ?? 'missing'}; running=${runningTrigger?.condition ?? 'missing'}`,
+    passed: Boolean(walkingTrigger?.condition?.includes(' < 0.23') && walkingTrigger.condition.includes(' > 0.0') && runningTrigger?.condition?.includes(' > 0.23') && runningTrigger.condition.includes('query.is_sprinting'))
   }, {
-    label: 'the previous position and body-yaw variables start from source initial values',
-    expected: 'spa_last_x, spa_last_z and spa_previous_body_yaw initialize to 0.0',
-    actual: initialize.filter((statement) => ['spa_last_x', 'spa_last_z', 'spa_previous_body_yaw'].some((name) => statement.startsWith('variable.' + name + ' ='))).join(', ') || 'missing',
-    passed: ['spa_last_x', 'spa_last_z', 'spa_previous_body_yaw'].every((name) => initialize.some((statement) => statement.startsWith('variable.' + name + ' = 0.0')))
+    label: 'backward locomotion uses the source movement-vector dot product',
+    expected: 'walking_backwards mapped only when signed movement points behind body yaw',
+    actual: backwardTrigger?.condition ?? 'missing',
+    passed: backwardTrigger?.status === 'mapped' && Boolean(backwardTrigger.condition?.includes('query.position_delta(0)') && backwardTrigger.condition.includes('query.position_delta(2)') && backwardTrigger.condition.includes('math.cos(query.body_y_rotation + 90.0)'))
+  }, {
+    label: 'the previous body-yaw variable starts from the source initial value',
+    expected: 'spa_previous_body_yaw initializes to 0.0; horizontal movement is measured in the controller',
+    actual: initialize.filter((statement) => statement.startsWith('variable.spa_previous_body_yaw =')).join(', ') || 'missing',
+    passed: initialize.some((statement) => statement.startsWith('variable.spa_previous_body_yaw = 0.0'))
   }, {
     label: 'all reconstructed source variables pass the player dependency audit',
     expected: 'zero unresolved player variables',
