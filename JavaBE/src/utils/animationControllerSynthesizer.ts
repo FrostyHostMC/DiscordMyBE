@@ -221,6 +221,7 @@ function resourceLocationToClipId(
   const dottedPath = resourcePath.replace(/\//g, '.');
   const basename = dottedPath.split('.').pop() ?? dottedPath;
   const exactCandidates = [
+    ...(dottedPath.startsWith('animation.') ? [dottedPath] : []),
     `animation.${namespace}.${dottedPath}`,
     `animation.${namespace}.${basename}`,
   ];
@@ -922,9 +923,16 @@ export function synthesizeAnimationControllersFromBytecode(
           completeGraphsRecovered += 1;
         }
       } else {
+        const referencesRawAnimationField = candidate.methods.some((method) =>
+          method.instructions.some((instruction) =>
+            instruction.opcode === 0xb2 && /RawAnimation/.test(instruction.constant?.descriptor ?? ''),
+          ),
+        );
         candidatesWithheld.push({ sourceClass: candidate.name, reason: lambdaGraphs.length > 0
           ? 'The lambda graph was recovered but its owning entity could not be resolved uniquely.'
-          : 'No enum graph or branch-to-clip lambda graph with recognized query guards was recovered.' });
+          : referencesRawAnimationField
+            ? 'PAL RawAnimation fields were referenced but no complete single-stage branch graph could be recovered. Single-stage thenPlay/thenLoop/thenPlayAndHold bindings are supported; multi-stage thenPlayXTimes/thenWait chains and unresolved animation resource ids are deliberately withheld rather than flattened.'
+            : 'No enum graph or branch-to-clip lambda graph with recognized query guards was recovered.' });
       }
       continue;
     }
