@@ -35,7 +35,7 @@ export interface ViewModelPlan {
   notes: string[];
 }
 
-const ARM_BONE = /arm|hand|sleeve|item|head|hat/i;
+const ARM_BONE = /arm|hand|sleeve|item/i;
 const LEG_BONE = /leg|pants|boot|foot|shin|thigh/i;
 const FIRST_PERSON_ID = /first[_-]?person|firstperson|\bfp\b|view[_-]?model|item[_-]?in[_-]?hand|hand[_-]?pose|arm[_-]?pose/i;
 
