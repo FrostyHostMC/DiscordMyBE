@@ -116,7 +116,7 @@ function stateReferences(instructions: JvmInstruction[], enumName: string, names
 function queryForCall(name: string, owner?: string): string | null {
   const key = name.toLowerCase();
   const ownerName = (owner ?? '').replace(/\\/g, '/').toLowerCase();
-  const isPalAnimationData = ownerName.includes('playeranimcore') && ownerName.endsWith('/animationdata');
+  const isPalAnimationData = ownerName.includes('playeranimcore') && ownerName.endsWith('animationdata');
   if (isPalAnimationData && key === 'ismoving') {
     // PAL AnimationData.isMoving() is velocity > 0.015F. AvatarAnimManager constructs
     // velocity as (abs(deltaX) + abs(deltaZ)) / 2, so use the same player-animation
