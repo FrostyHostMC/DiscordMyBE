@@ -35,6 +35,7 @@ import { runUniversalAnimationDiscovery } from '@/utils/universalAnimationDiscov
 import { translateJavaAnimationSet, SOURCE_RIG_METADATA } from '@/utils/animationTranslator';
 import { mapClipsToPlayerSkeleton } from '@/utils/playerBoneMapping';
 import { injectPlayerRigBones } from '@/utils/playerBoneInjector';
+import { applyPalTorsoBend } from '@/utils/playerAnimationSourceAdapter';
 import { collectPlayerAnimationCustomBones } from '@/utils/playerAnimationPipeline';
 import { adaptPlayerSourceBoneHierarchy } from '@/utils/playerAnimationSourceAdapter';
 
@@ -2472,7 +2473,7 @@ export function measurePalPlayerAnimatorFormat(): RegressionFixtureResult {
         player_animation_library: { applyBendToOtherBones: true },
         bones: {
           body: { position: { '0': [0, 0, 0], '1': [0, 2, 0] } },
-          torso: { rotation: { '0': [0, 0, 0], '1': [10, 0, 0] } },
+          torso: { rotation: { '0': [0, 0, 0], '1': [10, 0, 0] }, bend: { '0': 0, '1': 30 } },
           backpack_pivot: { rotation: { '0': [0, 0, 0], '1': [0, 15, 0] } },
           head: { rotation: { '0': [0, 0, 0], '1': [0, 5, 0] } },
           right_arm: { rotation: { '0': [0, 0, 0], '1': [0, 0, 10] } },
@@ -2482,8 +2483,12 @@ export function measurePalPlayerAnimatorFormat(): RegressionFixtureResult {
   };
   const nativePalTranslation = translateJavaAnimationSet(nativePalSource, { fileHint: 'pal_native' });
   const nativePalClip = Object.values(nativePalTranslation.animations)[0] as any;
+  const nativePalBendApplied = applyPalTorsoBend(nativePalTranslation.animations);
+  const nativePalBendClip = Object.values(nativePalBendApplied.clips)[0] as any;
+  const nativePalBendHeadRotation = nativePalBendClip?.bones?.head?.rotation?.['1'];
+  const nativePalBendHeadPosition = nativePalBendClip?.bones?.head?.position?.['1'];
   const nativePalMetadata = nativePalClip?.[SOURCE_RIG_METADATA];
-  const nativePalSeparatedClips = adaptPlayerSourceBoneHierarchy(nativePalTranslation.animations, 'player-animation-library').clips;
+  const nativePalSeparatedClips = adaptPlayerSourceBoneHierarchy(nativePalBendApplied.clips, 'player-animation-library').clips;
   const nativePalMapped = mapClipsToPlayerSkeleton(nativePalSeparatedClips, 'pal-native-custom-pivot-regression', 2);
   const nativePalMappedClip = nativePalMapped ? Object.values(nativePalMapped.clips)[0] as any : undefined;
   const nativePalSourceToTarget = Object.fromEntries((nativePalMapped?.mappings ?? []).map((mapping) => [mapping.source, mapping.bone]));
@@ -2500,6 +2505,8 @@ export function measurePalPlayerAnimatorFormat(): RegressionFixtureResult {
   const nativePalInjectedPivot = nativePalGeometryBones.find((bone: any) => bone.name === 'backpack_pivot');
   const checks: RegressionAssertion[] = [
     { label: 'PAL native model/parents metadata survives translation', expected: 'custom pivot and parent preserved; no unsupported model/parents members', actual: JSON.stringify(nativePalMetadata ?? null), passed: nativePalMetadata?.modelBones?.backpack_pivot?.pivot?.join(',') === '0,20,2' && nativePalMetadata?.parents?.backpack_pivot === 'torso' && nativePalMetadata?.applyBendToOtherBones === true && nativePalTranslation.issues.every((issue: any) => !['model', 'parents', 'player_animation_library'].includes(issue.channel)) },
+    { label: 'PAL torso.bend is converted into standard Bedrock top-bone transforms when applyBendToOtherBones is enabled', expected: 'head receives the source-derived bend rotation and pivot-compensated position', actual: JSON.stringify({ rotation: nativePalBendHeadRotation, position: nativePalBendHeadPosition, transformedBones: nativePalBendApplied.transformedBones, warnings: nativePalBendApplied.warnings }), passed: Array.isArray(nativePalBendHeadRotation) && Math.abs(nativePalBendHeadRotation[0] - 30) < 1 && Array.isArray(nativePalBendHeadPosition) && (Math.abs(nativePalBendHeadPosition[1]) > 0.1 || Math.abs(nativePalBendHeadPosition[2]) > 0.1) && nativePalBendApplied.transformedBones >= 2 && nativePalBendApplied.warnings.length === 0 },
+
     { label: 'PAL declared custom pivot tracks survive vanilla player bone mapping', expected: 'backpack_pivot remains a separate animated track', actual: Object.keys(nativePalMappedClip?.bones ?? {}).join(', '), passed: Boolean(nativePalMappedClip?.bones?.backpack_pivot) },
     { label: 'PAL custom pivot metadata resolves its vanilla parent through the source-to-Bedrock map', expected: 'backpack_pivot parent body', actual: JSON.stringify(nativePalCustomPivots.bones), passed: nativePalCustomPivots.bones.some((bone: any) => bone.name === 'backpack_pivot' && bone.parent === 'body') },
     { label: 'PAL custom pivot is emitted as a parented joint in the skin-preserving player geometry', expected: 'backpack_pivot parented to body at [0,20,2]', actual: JSON.stringify(nativePalInjectedPivot ?? null), passed: nativePalInjectedPivot?.parent === 'body' && nativePalInjectedPivot?.pivot?.join(',') === '0,20,2' },

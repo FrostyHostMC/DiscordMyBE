@@ -54,6 +54,7 @@ export const SOURCE_RIG_METADATA: unique symbol = Symbol.for('javabe.sourceRigMe
 export interface SourceRigMetadata {
   modelBones: Record<string, { pivot: [number, number, number] }>;
   parents: Record<string, string>;
+  bendTracks?: Record<string, unknown>;
   applyBendToOtherBones?: boolean;
 }
 
@@ -759,6 +760,10 @@ function translateClip(rawClip: unknown, clipId: string, customEasings?: Record<
     result.unsupported += 1;
   }
 
+  const hasBendTracks = Object.values(rawBones).some((rawTrack) =>
+    isPlainObject(rawTrack) && Object.keys(rawTrack).some((channel) => channel.trim().toLowerCase() === 'bend'),
+  );
+  const sourceBendTracks: Record<string, unknown> = {};
   const bones: Record<string, Record<string, unknown>> = {};
   for (const [rawBoneName, rawTrack] of Object.entries(rawBones)) {
     if (!isPlainObject(rawTrack)) {
@@ -775,6 +780,10 @@ function translateClip(rawClip: unknown, clipId: string, customEasings?: Record<
     const boneName = rawBoneName.trim() || 'root';
     const track: Record<string, unknown> = {};
     for (const [sourceChannel, rawValue] of Object.entries(rawTrack)) {
+      if (sourceChannel.trim().toLowerCase() === 'bend') {
+        sourceBendTracks[rawBoneName] = rawValue;
+        continue;
+      }
       if (sourceChannel.trim().toLowerCase() === 'relative_to') {
         if (isPlainObject(rawValue)) track.relative_to = rawValue;
         continue;
@@ -803,7 +812,7 @@ function translateClip(rawClip: unknown, clipId: string, customEasings?: Record<
     result.bones += 1;
   }
 
-  if (Object.keys(bones).length === 0 && !hasEffectTracks) {
+  if (Object.keys(bones).length === 0 && !hasEffectTracks && !hasBendTracks) {
     issues.push({
       clip: clipId,
       bone: '',
@@ -838,12 +847,16 @@ function translateClip(rawClip: unknown, clipId: string, customEasings?: Record<
     }
   }
   const playerAnimationLibrary = isPlainObject(rawClip.player_animation_library) ? rawClip.player_animation_library : {};
+  const hasBendFlag = Object.prototype.hasOwnProperty.call(rawClip, 'applyBendToOtherBones') ||
+    Object.prototype.hasOwnProperty.call(playerAnimationLibrary, 'applyBendToOtherBones');
   const applyBendToOtherBones = rawClip.applyBendToOtherBones === true || playerAnimationLibrary.applyBendToOtherBones === true;
-  if (Object.keys(sourceModel).length > 0 || Object.keys(sourceParents).length > 0 || applyBendToOtherBones) {
+  if (Object.keys(sourceModel).length > 0 || Object.keys(sourceParents).length > 0 ||
+      Object.keys(sourceBendTracks).length > 0 || hasBendFlag) {
     clip[SOURCE_RIG_METADATA] = {
       modelBones: sourceModel,
       parents: sourceParents,
-      ...(applyBendToOtherBones ? { applyBendToOtherBones: true } : {}),
+      ...(Object.keys(sourceBendTracks).length > 0 ? { bendTracks: sourceBendTracks } : {}),
+      ...(hasBendFlag ? { applyBendToOtherBones } : {}),
     };
   }
   const loop = normaliseLoop(rawClip.loop);

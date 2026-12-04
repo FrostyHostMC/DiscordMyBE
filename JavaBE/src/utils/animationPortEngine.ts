@@ -32,7 +32,7 @@ import { mapClipsToPlayerSkeleton } from '@/utils/playerBoneMapping';
 import { retargetJavaPlayerHierarchy } from '@/utils/playerHierarchyRetarget';
 import { getPlayerBoneAliasStats } from '@/utils/playerBoneAliases';
 import { hasPalPlayerAnimationProfile, translatePlayerTriggers, type PlayerTriggerReport } from '@/utils/playerAnimationTriggers';
-import { adaptPlayerSourceBoneHierarchy } from '@/utils/playerAnimationSourceAdapter';
+import { adaptPlayerSourceBoneHierarchy, applyPalTorsoBend } from '@/utils/playerAnimationSourceAdapter';
 import { classifyPlayerAnimationOwnership } from '@/utils/animationOwnership';
 import { buildPlayerClientEntity, type PlayerEntityWiringReport, type PlayerWiringResult } from '@/utils/playerClientEntity';
 import { synthesizePlayerAnimationController } from '@/utils/playerAnimationController';
@@ -203,6 +203,11 @@ function bridgePlayerRigClips(
   }
   if (Object.keys(merged).length === 0) {
     return { clips: {}, clipIds: [], sourceClipIds: [], sourceClipIdByPlayerClipId: {}, sourceClipIdToPlayerClipId: {}, preRetargetClips: {}, expectedRetargetedClips: {}, sourceBoneToPlayerBone: {}, mappingCount: 0, unmappedBones: [], learnedAliases: 0 };
+  }
+  if (palPlayerAnimationSource) {
+    const bendResult = applyPalTorsoBend(merged, log);
+    Object.assign(merged, bendResult.clips);
+    for (const warning of bendResult.warnings) log(`[PLAYER-BEND] ${warning}.`);
   }
   if (seriousPlayerAnimationsSource || palPlayerAnimationSource) {
     const profile = palPlayerAnimationSource ? 'player-animation-library' : 'serious-player-animations';
