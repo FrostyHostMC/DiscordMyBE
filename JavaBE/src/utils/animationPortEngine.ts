@@ -664,6 +664,7 @@ export function portMobAndPlayerAnimations(
       triggers: triggerReport.triggers,
       decisions: rigClassification.decisions,
       evidence: playerEvidence,
+      sourceBoneToPlayerBone: playerRigBridge.sourceBoneToPlayerBone,
       geometryCandidates: [...(entityGeometries ?? new Map()).entries()].map(([key, geometry]) => ({ key, json: geometry.json, source: geometry.source })),
       onLog: log,
     });

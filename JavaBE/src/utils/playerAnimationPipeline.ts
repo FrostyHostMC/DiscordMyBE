@@ -1,4 +1,4 @@
-import type { BedrockAnimationClip } from '@/utils/animationTranslator';
+import { SOURCE_RIG_METADATA, type BedrockAnimationClip } from '@/utils/animationTranslator';
 import type { PlayerClipTrigger } from '@/utils/playerAnimationTriggers';
 import type { PlayerModEvidence } from '@/utils/playerModEvidence';
 import type { PlayerOwnerDecision } from '@/utils/playerRigClassifier';
@@ -119,6 +119,41 @@ for (const [eventName, eventActions] of Object.entries(PORTED_JAVA_RUNTIME_GROUP
   return { script, actions: actions.length, notes };
 }
 
+export function collectPlayerAnimationCustomBones(
+  clips: Record<string, BedrockAnimationClip>,
+  sourceBoneToPlayerBone: Record<string, string> = {},
+): { bones: Array<Record<string, unknown>>; warnings: string[] } {
+  const definitions = new Map<string, Record<string, unknown>>();
+  const conflicted = new Set<string>();
+  const warnings: string[] = [];
+  for (const clip of Object.values(clips)) {
+    const metadata = clip[SOURCE_RIG_METADATA];
+    if (!metadata) continue;
+    for (const [name, definition] of Object.entries(metadata.modelBones)) {
+      const sourceParent = metadata.parents[name];
+      if (!sourceParent) {
+        warnings.push(`PAL custom pivot "${name}" has no parent entry and is withheld rather than injected as an inactive orphan`);
+        continue;
+      }
+      if (conflicted.has(name)) continue;
+      const candidate = {
+        name,
+        pivot: definition.pivot,
+        parent: sourceBoneToPlayerBone[sourceParent] ?? sourceParent,
+      };
+      const previous = definitions.get(name);
+      if (previous && JSON.stringify(previous) !== JSON.stringify(candidate)) {
+        definitions.delete(name);
+        conflicted.add(name);
+        warnings.push(`PAL custom pivot "${name}" has conflicting pivot/parent declarations across clips and is withheld`);
+      } else if (!previous) {
+        definitions.set(name, candidate);
+      }
+    }
+  }
+  return { bones: [...definitions.values()], warnings };
+}
+
 export function buildPlayerAnimationPort(options: {
   modId: string;
   clips: Record<string, BedrockAnimationClip>;
@@ -126,6 +161,7 @@ export function buildPlayerAnimationPort(options: {
   decisions: PlayerOwnerDecision[];
   evidence: PlayerModEvidence;
   geometryCandidates?: GeometryCandidate[];
+  sourceBoneToPlayerBone?: Record<string, string>;
   onLog?: (line: string) => void;
 }): PlayerAnimationPortResult {
   const log = (line: string) => options.onLog?.(line);
@@ -133,11 +169,13 @@ export function buildPlayerAnimationPort(options: {
   const offhand = planOffhandPlayback({ clips: options.clips, evidence: options.evidence });
   const clipBones = [...new Set(Object.values(options.clips).flatMap((clip) => Object.keys(clip.bones ?? {})))];
   const bendBones = clipBones.filter((bone) => /_bend$/i.test(bone));
+  const customPivots = collectPlayerAnimationCustomBones(options.clips, options.sourceBoneToPlayerBone);
   const rigInjection = injectPlayerRigBones({
     candidates: options.geometryCandidates ?? [],
     clipBones,
     bendBones,
     needsWaistParenting: clipBones.includes('waist'),
+    customBones: customPivots.bones as any[],
     modId: options.modId,
   });
   const gatedClips = options.triggers.filter((trigger) => Boolean(trigger.condition) || trigger.scriptDriven).length;
@@ -148,9 +186,10 @@ export function buildPlayerAnimationPort(options: {
     log(`[PLAYER-VIEW] Perspective check: ${viewModels.perspectiveConflicts.slice(0, 4).join(' | ')}.`);
   }
   for (const note of offhand.notes) log(`[PLAYER-OFFHAND] ${note}`);
+  for (const warning of customPivots.warnings) log(`[PLAYER-PIVOT] ${warning}.`);
 
   const scriptActions = (offhand.script ? 2 : 0) + runtimeTriggers.actions;
-  const notes = [...viewModels.notes, ...offhand.notes, rigInjection.note, ...runtimeTriggers.notes];
+  const notes = [...viewModels.notes, ...offhand.notes, rigInjection.note, ...runtimeTriggers.notes, ...customPivots.warnings];
   const summary = [
     `${Object.keys(options.clips).length} player clip(s) inspected; ${viewModels.armClips.length} first-person arm track(s), ${viewModels.bodyClips.length} third-person body track(s)`,
     `${gatedClips} clip(s) carry a translated trigger`,

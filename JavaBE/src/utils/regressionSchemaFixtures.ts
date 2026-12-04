@@ -34,6 +34,8 @@ import type { ExtractedZipEntry } from '@/utils/zip';
 import { runUniversalAnimationDiscovery } from '@/utils/universalAnimationDiscovery';
 import { translateJavaAnimationSet, SOURCE_RIG_METADATA } from '@/utils/animationTranslator';
 import { mapClipsToPlayerSkeleton } from '@/utils/playerBoneMapping';
+import { injectPlayerRigBones } from '@/utils/playerBoneInjector';
+import { collectPlayerAnimationCustomBones } from '@/utils/playerAnimationPipeline';
 import { separatePlayerRootTracks } from '@/utils/playerAnimationSourceAdapter';
 
 /**
@@ -2481,11 +2483,26 @@ export function measurePalPlayerAnimatorFormat(): RegressionFixtureResult {
   const nativePalTranslation = translateJavaAnimationSet(nativePalSource, { fileHint: 'pal_native' });
   const nativePalClip = Object.values(nativePalTranslation.animations)[0] as any;
   const nativePalMetadata = nativePalClip?.[SOURCE_RIG_METADATA];
-  const nativePalMapped = mapClipsToPlayerSkeleton(nativePalTranslation.animations, 'pal-native-custom-pivot-regression', 2);
+  const nativePalSeparatedClips = separatePlayerRootTracks(nativePalTranslation.animations, 'player-animation-library').clips;
+  const nativePalMapped = mapClipsToPlayerSkeleton(nativePalSeparatedClips, 'pal-native-custom-pivot-regression', 2);
   const nativePalMappedClip = nativePalMapped ? Object.values(nativePalMapped.clips)[0] as any : undefined;
+  const nativePalSourceToTarget = Object.fromEntries((nativePalMapped?.mappings ?? []).map((mapping) => [mapping.source, mapping.bone]));
+  nativePalSourceToTarget.body = 'root';
+  const nativePalCustomPivots = collectPlayerAnimationCustomBones(nativePalMapped?.clips ?? {}, nativePalSourceToTarget);
+  const nativePalGeometry = injectPlayerRigBones({
+    candidates: [],
+    clipBones: Object.keys(nativePalMappedClip?.bones ?? {}),
+    customBones: nativePalCustomPivots.bones as any[],
+    modId: 'pal_native_custom_pivot_regression',
+  });
+  const nativePalGeometryDoc = Object.values(nativePalGeometry.files)[0] ? JSON.parse(Object.values(nativePalGeometry.files)[0]) : null;
+  const nativePalGeometryBones = nativePalGeometryDoc?.['minecraft:geometry']?.[0]?.bones ?? [];
+  const nativePalInjectedPivot = nativePalGeometryBones.find((bone: any) => bone.name === 'backpack_pivot');
   const checks: RegressionAssertion[] = [
     { label: 'PAL native model/parents metadata survives translation', expected: 'custom pivot and parent preserved; no unsupported model/parents members', actual: JSON.stringify(nativePalMetadata ?? null), passed: nativePalMetadata?.modelBones?.backpack_pivot?.pivot?.join(',') === '0,20,2' && nativePalMetadata?.parents?.backpack_pivot === 'torso' && nativePalMetadata?.applyBendToOtherBones === true && nativePalTranslation.issues.every((issue: any) => !['model', 'parents', 'player_animation_library'].includes(issue.channel)) },
     { label: 'PAL declared custom pivot tracks survive vanilla player bone mapping', expected: 'backpack_pivot remains a separate animated track', actual: Object.keys(nativePalMappedClip?.bones ?? {}).join(', '), passed: Boolean(nativePalMappedClip?.bones?.backpack_pivot) },
+    { label: 'PAL custom pivot metadata resolves its vanilla parent through the source-to-Bedrock map', expected: 'backpack_pivot parent body', actual: JSON.stringify(nativePalCustomPivots.bones), passed: nativePalCustomPivots.bones.some((bone: any) => bone.name === 'backpack_pivot' && bone.parent === 'body') },
+    { label: 'PAL custom pivot is emitted as a parented joint in the skin-preserving player geometry', expected: 'backpack_pivot parented to body at [0,20,2]', actual: JSON.stringify(nativePalInjectedPivot ?? null), passed: nativePalInjectedPivot?.parent === 'body' && nativePalInjectedPivot?.pivot?.join(',') === '0,20,2' },
 
     { label: 'PAL native BODY root and TORSO tracks remain separate on the Bedrock player rig', expected: 'BODY position -> root; TORSO rotation remains torso; unsafe root rotation withheld', actual: JSON.stringify(nativePalRootClip?.bones ?? null), passed: Boolean(nativePalRootClip?.bones?.root?.position) && !nativePalRootClip?.bones?.body && Boolean(nativePalRootClip?.bones?.torso?.rotation) && !nativePalRootClip?.bones?.root?.rotation },
     { label: 'PAL player_animations path is discovered as a player source', expected: 'one player-owned clip', actual: String(Object.keys(playerClips).length), passed: Object.keys(playerClips).length === 1 },

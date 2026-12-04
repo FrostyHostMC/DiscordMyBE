@@ -288,7 +288,11 @@ function appendCustomPlayerBones(geometry: JsonObject, sourceBones: JsonObject[]
     copy.name = name;
     const parent = typeof source.parent === 'string' ? source.parent : '';
     const parentKey = canonicalBoneKey(parent);
+    const targetParent = parent
+      ? bones.find((bone) => canonicalBoneKey(String(bone.name ?? '')) === parentKey)
+      : undefined;
     if (rename.has(parentKey)) copy.parent = rename.get(parentKey);
+    else if (parent && targetParent) copy.parent = String(targetParent.name);
     else if (parent && sourceNames.has(parentKey) && resolvePlayerBone(parent)) copy.parent = resolvePlayerBone(parent)?.bone;
     else copy.parent = /head|skull|face|eye|jaw|hat/i.test(name) ? 'head' : 'body';
     bones.push(copy);
@@ -308,8 +312,20 @@ export function injectPlayerRigBones(options: {
   modId: string;
   bendBones?: string[];
   needsWaistParenting?: boolean;
+  customBones?: JsonObject[];
 }): BoneInjectionResult {
-  const sourceBones = selectPlayerSourceBones(options.candidates, options.clipBones);
+  const selectedSourceBones = selectPlayerSourceBones(options.candidates, options.clipBones);
+  const sourceBonesByName = new Map<string, JsonObject>();
+  for (const bone of selectedSourceBones) sourceBonesByName.set(canonicalBoneKey(String(bone.name ?? '')), bone);
+  for (const bone of options.customBones ?? []) {
+    const key = canonicalBoneKey(String(bone.name ?? ''));
+    if (!key) continue;
+    const existing = sourceBonesByName.get(key);
+    sourceBonesByName.set(key, existing
+      ? { ...existing, ...bone, cubes: existing.cubes ?? bone.cubes }
+      : bone);
+  }
+  const sourceBones = [...sourceBonesByName.values()];
   const bendGeometry = buildBendGeometry(options.bendBones ?? [], options.needsWaistParenting === true, sourceBones, options.clipBones);
   const injectedNames = new Set((bendGeometry?.injected ?? []).map((name) => name.toLowerCase()));
   const unresolvedBones = [...new Set(options.clipBones.filter((name) => {
