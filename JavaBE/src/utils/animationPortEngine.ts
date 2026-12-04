@@ -835,7 +835,7 @@ export function portMobAndPlayerAnimations(
   const controllerSynthesis = synthesizeAnimationControllersFromBytecode(controllerOwners, {
     controllerClasses: controllerSignals?.controllerClasses,
     stateMachineClasses: controllerSignals?.stateMachineClasses,
-    animationIds: collectedAnimationIds,
+    animationIds: [...new Set([...collectedAnimationIds, ...Object.keys(playerRigBridge.clips)])],
     sourceClipIdToExportedClipId: Object.fromEntries(
       Object.entries(playerRigBridge.sourceClipIdByPlayerClipId).map(([playerClipId, sourceClipId]) => [sourceClipId, playerClipId]),
     ),
