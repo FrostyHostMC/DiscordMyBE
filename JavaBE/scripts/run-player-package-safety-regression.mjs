@@ -99,9 +99,9 @@ try {
   assert.ok(Object.values(states.base.transitions ?? {}).length >= 0);
   const transitionConditions = Object.values(states).flatMap((state) =>
     (state.transitions ?? []).flatMap((transition) => Object.values(transition).map(String)));
-  assert.ok(transitionConditions.some((condition) => /!variable\\.is_first_person/.test(condition)),
+  assert.ok(transitionConditions.some((condition) => /!variable\.is_first_person/.test(condition)),
     'third-person states must be gated out of first-person rendering');
-  assert.ok(transitionConditions.some((condition) => /variable\\.is_first_person/.test(condition) && !/!variable\\.is_first_person/.test(condition)),
+  assert.ok(transitionConditions.some((condition) => /variable\.is_first_person/.test(condition) && !/!variable\.is_first_person/.test(condition)),
     'first-person states must be gated to the first-person view');
 
   const baseEntity = () => ({
