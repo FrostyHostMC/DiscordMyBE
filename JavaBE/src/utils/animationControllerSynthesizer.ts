@@ -19,6 +19,8 @@ export interface ControllerSignals {
   playerClassNames?: string[];
   /** Canonical Java animation id -> exported Bedrock animation id after player rig renaming. */
   sourceClipIdToExportedClipId?: Record<string, string>;
+  /** Exported animation id -> source JSON loop mode, used to resolve PAL DEFAULT stages. */
+  animationLoopModes?: Record<string, boolean | 'hold_on_last_frame'>;
 }
 
 export interface SynthesizedController {
@@ -203,9 +205,15 @@ function isStringConstant(instruction: JvmInstruction): string | null {
   return instruction.mnemonic.startsWith('ldc') && typeof value === 'string' ? value : null;
 }
 
+type RawAnimationLoopMode = 'default' | 'play_once' | 'loop' | 'hold_on_last_frame';
+
+type RawAnimationStageBinding =
+  | { kind: 'animation'; clipId: string; loopMode: RawAnimationLoopMode }
+  | { kind: 'wait'; waitTicks: number };
+
 interface RawAnimationFieldBinding {
   clipId: string;
-  loopOverride?: boolean | 'hold_on_last_frame';
+  stages: RawAnimationStageBinding[];
 }
 
 function resourceLocationToClipId(
@@ -217,11 +225,10 @@ function resourceLocationToClipId(
   const separator = trimmed.indexOf(':');
   if (separator <= 0) return known.has(trimmed) ? trimmed : null;
   const namespace = trimmed.slice(0, separator);
-  const resourcePath = trimmed.slice(separator + 1).replace(/\\/g, '/').replace(/\.json$/i, '');
-  const dottedPath = resourcePath.replace(/\//g, '.');
+  const resourcePath = trimmed.slice(separator + 1).replace(/\\/g, '/').replace(/\\.json$/i, '');
+  const dottedPath = resourcePath.replace(/\\//g, '.');
   const basename = dottedPath.split('.').pop() ?? dottedPath;
   const exactCandidates = [
-    ...(dottedPath.startsWith('animation.') ? [dottedPath] : []),
     `animation.${namespace}.${dottedPath}`,
     `animation.${namespace}.${basename}`,
   ];
@@ -241,13 +248,14 @@ function resourceLocationToClipId(
 
 /**
  * PAL caches RawAnimation instances in static fields and references them from controller lambdas.
- * Resolve one-stage thenPlay/thenLoop/thenPlayAndHold fields across all classes in the archive.
- * Multi-stage chains are deliberately withheld rather than flattened into a guessed clip.
+ * Reconstruct each RawAnimation stage in order, including play, loop, hold, and wait semantics.
+ * Unsupported or ambiguous field initializers are withheld rather than flattened into a guessed clip.
  */
 function recoverRawAnimationFieldBindings(
   classes: JvmClassIR[],
   knownClips: Set<string>,
   sourceClipIdToExportedClipId: Record<string, string> = {},
+  animationLoopModes: Record<string, boolean | 'hold_on_last_frame'> = {},
 ): Map<string, RawAnimationFieldBinding> {
   const bindings = new Map<string, RawAnimationFieldBinding>();
   const staticStringFields = new Map<string, string>();
@@ -293,6 +301,20 @@ function recoverRawAnimationFieldBindings(
       (strings.length >= 2 ? `${strings[strings.length - 2]}:${strings[strings.length - 1]}` : null);
   };
 
+  const numericBefore = (instructions: JvmInstruction[], endIndex: number): number | null => {
+    for (let index = endIndex - 1; index >= 0 && index >= endIndex - 9; index -= 1) {
+      const candidate = instructions[index];
+      const value = candidate.constant?.value;
+      if (typeof value === 'number' && Number.isFinite(value)) return value;
+      if (candidate.opcode >= 0x02 && candidate.opcode <= 0x08) return candidate.opcode - 0x03;
+      if (candidate.opcode === 0x10 || candidate.opcode === 0x11) {
+        const operand = candidate.operands[0];
+        if (typeof operand === 'number' && Number.isFinite(operand)) return operand;
+      }
+    }
+    return null;
+  };
+
   const identifierFields = new Map<string, string>();
   for (const ownerClass of classes) {
     for (const method of ownerClass.methods) {
@@ -315,38 +337,68 @@ function recoverRawAnimationFieldBindings(
         if (instruction.opcode !== 0xb3 || field?.kind !== 'Fieldref' ||
             !field.owner || !field.name || !/RawAnimation/.test(field.descriptor ?? '')) continue;
         const segment = segmentFor(method, index);
-        const identifiers = segment
-          .filter((entry) => entry.opcode === 0xb2 && /Identifier|ResourceLocation/.test(entry.constant?.descriptor ?? ''))
-          .map((entry) => entry.constant)
-          .filter((reference) => Boolean(reference?.owner && reference.name))
-          .map((reference) => identifierFields.get(`${reference!.owner}#${reference!.name}`))
-          .filter((value): value is string => Boolean(value));
-        const resourceLocations = [...new Set(identifiers.length > 0 ? identifiers : [resourceLocationFrom(segment)].filter((value): value is string => Boolean(value)))];
-        const stageCalls = segment.filter((entry) =>
-          ['thenPlay', 'thenLoop', 'thenPlayAndHold', 'thenPlayXTimes', 'thenWait', 'then'].includes(String(entry.constant?.name ?? '')),
-        );
-        if (resourceLocations.length !== 1 || stageCalls.length !== 1) continue;
-        const clipId = resourceLocationToClipId(resourceLocations[0], knownClips, sourceClipIdToExportedClipId);
-        if (!clipId) continue;
-        const stageName = String(stageCalls[0].constant?.name ?? '');
-        let loopOverride: boolean | 'hold_on_last_frame' | undefined;
-        if (stageName === 'thenLoop') loopOverride = true;
-        else if (stageName === 'thenPlayAndHold') loopOverride = 'hold_on_last_frame';
-        else if (stageName === 'thenPlay') loopOverride = undefined;
-        else if (stageName === 'then') {
-          const loopType = segment.find((entry) =>
-            entry.constant?.kind === 'Fieldref' &&
-            /LoopType/.test(entry.constant.owner ?? '') &&
-            typeof entry.constant.name === 'string',
-          )?.constant?.name;
-          if (loopType === 'LOOP') loopOverride = true;
-          else if (loopType === 'HOLD_ON_LAST_FRAME') loopOverride = 'hold_on_last_frame';
-          else if (loopType === 'PLAY_ONCE') loopOverride = false;
-        } else {
-          // thenPlayXTimes and thenWait need a sequence IR rather than a single-clip shortcut.
-          continue;
+        const stageCalls = segment
+          .map((entry, position) => ({ entry, position, name: String(entry.constant?.name ?? '') }))
+          .filter((item) => ['thenPlay', 'thenLoop', 'thenPlayAndHold', 'thenPlayXTimes', 'thenWait', 'then'].includes(item.name));
+        if (stageCalls.length === 0) continue;
+
+        const stages: RawAnimationStageBinding[] = [];
+        let previousStagePosition = -1;
+        let supported = true;
+        for (const stageCall of stageCalls) {
+          const stageSegment = segment.slice(previousStagePosition + 1, stageCall.position + 1);
+          previousStagePosition = stageCall.position;
+          if (stageCall.name === 'thenWait') {
+            const waitTicks = numericBefore(stageSegment, stageSegment.length);
+            if (waitTicks === null || waitTicks < 0) { supported = false; break; }
+            stages.push({ kind: 'wait', waitTicks });
+            continue;
+          }
+
+          const identifierReferences = stageSegment
+            .filter((entry) => entry.opcode === 0xb2 && /Identifier|ResourceLocation/.test(entry.constant?.descriptor ?? ''))
+            .map((entry) => entry.constant)
+            .filter((reference) => Boolean(reference?.owner && reference.name))
+            .map((reference) => identifierFields.get(`${reference!.owner}#${reference!.name}`))
+            .filter((value): value is string => Boolean(value));
+          const resourceLocations = [...new Set(identifierReferences.length > 0
+            ? identifierReferences
+            : [resourceLocationFrom(stageSegment)].filter((value): value is string => Boolean(value))];
+          if (resourceLocations.length !== 1) { supported = false; break; }
+          const clipId = resourceLocationToClipId(resourceLocations[0], knownClips, sourceClipIdToExportedClipId);
+          if (!clipId) { supported = false; break; }
+
+          let loopMode: RawAnimationLoopMode = 'default';
+          if (stageCall.name === 'thenLoop') loopMode = 'loop';
+          else if (stageCall.name === 'thenPlayAndHold') loopMode = 'hold_on_last_frame';
+          else if (stageCall.name === 'then') {
+            const loopType = stageSegment.find((entry) =>
+              entry.constant?.kind === 'Fieldref' &&
+              /LoopType/.test(entry.constant.owner ?? '') &&
+              typeof entry.constant.name === 'string',
+            )?.constant?.name;
+            if (loopType === 'LOOP') loopMode = 'loop';
+            else if (loopType === 'HOLD_ON_LAST_FRAME') loopMode = 'hold_on_last_frame';
+            else if (loopType === 'PLAY_ONCE') loopMode = 'play_once';
+            else if (loopType !== 'DEFAULT') { supported = false; break; }
+          } else if (stageCall.name === 'thenPlayXTimes') {
+            const playCount = numericBefore(stageSegment, stageSegment.length);
+            const sourceLoopMode = animationLoopModes[clipId];
+            if (playCount === null || playCount < 1 || !Number.isInteger(playCount) ||
+                sourceLoopMode === true || sourceLoopMode === 'hold_on_last_frame') {
+              supported = false;
+              break;
+            }
+            for (let repeat = 0; repeat < playCount - 1; repeat += 1) {
+              stages.push({ kind: 'animation', clipId, loopMode: 'play_once' });
+            }
+          }
+          stages.push({ kind: 'animation', clipId, loopMode });
         }
-        bindings.set(`${field.owner}#${field.name}`, { clipId, loopOverride });
+        if (!supported || stages.length === 0) continue;
+        const firstClip = stages.find((stage): stage is Extract<RawAnimationStageBinding, { kind: 'animation' }> => stage.kind === 'animation')?.clipId;
+        if (!firstClip) continue;
+        bindings.set(`${field.owner}#${field.name}`, { clipId: firstClip, stages });
       }
     }
   }
@@ -500,8 +552,9 @@ function clipIdsInBlock(
   const fieldClips = instructions
     .filter((instruction) => instruction.opcode === 0xb2 && instruction.constant?.kind === 'Fieldref' &&
       /RawAnimation/.test(instruction.constant.descriptor ?? '') && instruction.constant.owner && instruction.constant.name)
-    .map((instruction) => rawAnimationFields.get(`${instruction.constant!.owner}#${instruction.constant!.name}`)?.clipId)
-    .filter((value): value is string => Boolean(value));
+    .flatMap((instruction) => rawAnimationFields.get(`${instruction.constant!.owner}#${instruction.constant!.name}`)?.stages
+      .filter((stage): stage is Extract<RawAnimationStageBinding, { kind: 'animation' }> => stage.kind === 'animation')
+      .map((stage) => stage.clipId) ?? []);
   return [...new Set([...stringClips, ...fieldClips])];
 }
 
@@ -740,6 +793,7 @@ function recoverLambdaStates(
   byName: Map<string, JvmClassIR>,
   knownClips: Set<string>,
   sourceClipIdToExportedClipId: Record<string, string> = {},
+  animationLoopModes: Record<string, boolean | 'hold_on_last_frame'> = {},
 ): Array<{
   initialState: string; states: Record<string, unknown>; stateNames: string[];
   sourceMethod: string; controllerName: string; transitionTicks?: number; priority?: number;
@@ -749,7 +803,7 @@ function recoverLambdaStates(
     sourceMethod: string; controllerName: string; transitionTicks?: number; priority?: number;
     animationLoopOverrides: Record<string, boolean | 'hold_on_last_frame'>;
   }> = [];
-  const rawAnimationFields = recoverRawAnimationFieldBindings([...byName.values()], knownClips, sourceClipIdToExportedClipId);
+  const rawAnimationFields = recoverRawAnimationFieldBindings([...byName.values()], knownClips, sourceClipIdToExportedClipId, animationLoopModes);
   const seenMethods = new Set<string>();
   for (const registrationMethod of controller.methods) {
     for (const target of lambdaTargets(registrationMethod)) {
@@ -759,8 +813,9 @@ function recoverLambdaStates(
       const lambdaClass = byName.get(target.owner);
       const lambdaMethod = lambdaClass?.methods.find((method) => method.name === target.name && (!target.descriptor || method.descriptor === target.descriptor));
       if (!lambdaMethod) continue;
-      const recovered = new Map<string, { clip: string; condition: string; order: number }>();
+      const recovered = new Map<string, { stages: RawAnimationStageBinding[]; condition: string; order: number }>();
       const animationLoopOverrides: Record<string, boolean | 'hold_on_last_frame'> = {};
+      const controllerOverrideModes = new Map<string, boolean | 'hold_on_last_frame'>();
       let order = 0;
       for (const block of lambdaMethod.blocks) {
         const clips = clipIdsInBlock(lambdaMethod, block.start, knownClips, rawAnimationFields);
@@ -771,12 +826,56 @@ function recoverLambdaStates(
         const rawBinding = rawField?.constant
           ? rawAnimationFields.get(`${rawField.constant.owner}#${rawField.constant.name}`)
           : undefined;
-        if (rawBinding?.loopOverride !== undefined) animationLoopOverrides[rawBinding.clipId] = rawBinding.loopOverride;
-        if (clips.length !== 1) continue;
+        const stages: RawAnimationStageBinding[] = rawBinding?.stages ??
+          (clips.length === 1 ? [{ kind: 'animation', clipId: clips[0], loopMode: 'default' }] : []);
+        if (stages.length === 0) continue;
         const condition = combinePathConditions(pathConditionsToBlock(lambdaMethod, block.start));
         if (!condition) continue;
-        const clip = clips[0];
-        if (!recovered.has(clip)) recovered.set(clip, { clip, condition, order: order++ });
+        const entryKey = `${rawField?.constant?.owner ?? ''}#${rawField?.constant?.name ?? stages.map((stage) => stage.kind === 'animation' ? stage.clipId : `wait:${stage.waitTicks}`).join('->')}|${condition}`;
+        if (recovered.has(entryKey)) continue;
+        const terminalStageIndex = stages.findIndex((stage) => {
+          if (stage.kind !== 'animation') return false;
+          const mode = stage.loopMode === 'default'
+            ? animationLoopModes[stage.clipId] === true
+              ? 'loop'
+              : animationLoopModes[stage.clipId] === 'hold_on_last_frame'
+                ? 'hold_on_last_frame'
+                : 'play_once'
+            : stage.loopMode;
+          return mode === 'loop' || mode === 'hold_on_last_frame';
+        });
+        const effectiveStages = terminalStageIndex >= 0 ? stages.slice(0, terminalStageIndex + 1) : stages;
+        const localModes = new Map<string, boolean | 'hold_on_last_frame'>();
+        let localConflict = false;
+        for (const stage of effectiveStages) {
+          if (stage.kind !== 'animation') continue;
+          const mode = stage.loopMode === 'default'
+            ? animationLoopModes[stage.clipId] === true
+              ? 'loop'
+              : animationLoopModes[stage.clipId] === 'hold_on_last_frame'
+                ? 'hold_on_last_frame'
+                : 'play_once'
+            : stage.loopMode;
+          const override = mode === 'loop' ? true : mode === 'hold_on_last_frame' ? 'hold_on_last_frame' : mode === 'play_once' ? false : undefined;
+          if (override === undefined) continue;
+          const previous = localModes.get(stage.clipId);
+          if (previous !== undefined && previous !== override) localConflict = true;
+          localModes.set(stage.clipId, override);
+        }
+        if (localConflict) continue;
+        let controllerConflict = false;
+        for (const [clipId, override] of localModes) {
+          const previous = controllerOverrideModes.get(clipId);
+          if (previous !== undefined && previous !== override) controllerConflict = true;
+        }
+        if (controllerConflict) continue;
+        for (const [clipId, override] of localModes) {
+          controllerOverrideModes.set(clipId, override);
+          if (override !== (animationLoopModes[clipId] === true ? true : animationLoopModes[clipId] === 'hold_on_last_frame' ? 'hold_on_last_frame' : false)) {
+            animationLoopOverrides[clipId] = override;
+          }
+        }
+        recovered.set(entryKey, { stages: effectiveStages, condition, order: order++ });
       }
       if (recovered.size === 0) continue;
       const entries = [...recovered.values()].sort((a, b) => {
@@ -791,17 +890,61 @@ function recoverLambdaStates(
       const states: Record<string, unknown> = { default: { animations: [], transitions: [] } };
       const stateNames = ['default'];
       const used = new Set(['default']);
-      const transitions: Array<Record<string, string>> = [];
-      for (const entry of entries) {
-        const suffix = cleanIdentifier(entry.clip.split('.').pop() ?? entry.clip);
-        let state = 'state_' + suffix, index = 2;
-        while (used.has(state)) state = 'state_' + suffix + '_' + index++;
-        used.add(state);
-        stateNames.push(state);
-        states[state] = { animations: [entry.clip], transitions: [{ default: invertCondition(entry.condition) }] };
-        transitions.push({ [state]: entry.condition });
+      const defaultTransitions: Array<Record<string, string>> = [];
+      const uniqueState = (base: string): string => {
+        let candidate = base || 'state_chain';
+        let suffix = 2;
+        while (used.has(candidate)) candidate = `${base}_${suffix++}`;
+        used.add(candidate);
+        stateNames.push(candidate);
+        return candidate;
+      };
+      for (let entryIndex = 0; entryIndex < entries.length; entryIndex += 1) {
+        const entry = entries[entryIndex];
+        const firstClip = entry.stages.find((stage): stage is Extract<RawAnimationStageBinding, { kind: 'animation' }> => stage.kind === 'animation')?.clipId;
+        const suffix = cleanIdentifier(firstClip?.split('.').pop() ?? `wait_${entryIndex + 1}`);
+        const stageKeys = entry.stages.map((stage, index) =>
+          uniqueState(index === 0 ? `state_${suffix}` : `state_${suffix}_stage_${index + 1}`),
+        );
+        defaultTransitions.push({ [stageKeys[0]]: entry.condition });
+        for (let stageIndex = 0; stageIndex < entry.stages.length; stageIndex += 1) {
+          const stage = entry.stages[stageIndex];
+          const stateKey = stageKeys[stageIndex];
+          const nextState = stageKeys[stageIndex + 1];
+          if (stage.kind === 'wait') {
+            const waitVariable = `variable.javabe_pal_wait_${cleanIdentifier(target.controllerName)}_${entryIndex + 1}_${stageIndex + 1}`;
+            const destination = nextState ?? uniqueState(`await_release_${suffix}_${entryIndex + 1}`);
+            if (!nextState) {
+              states[destination] = { animations: [], transitions: [{ default: invertCondition(entry.condition) }] };
+            }
+            states[stateKey] = {
+              animations: [],
+              on_entry: [`${waitVariable} = query.life_time;`],
+              transitions: [{ [destination]: `query.life_time - ${waitVariable} >= ${(stage.waitTicks / 20).toFixed(3)}` }],
+            };
+            continue;
+          }
+          const effectiveMode = stage.loopMode === 'default'
+            ? animationLoopModes[stage.clipId] === true
+              ? 'loop'
+              : animationLoopModes[stage.clipId] === 'hold_on_last_frame'
+                ? 'hold_on_last_frame'
+                : 'play_once'
+            : stage.loopMode;
+          if (effectiveMode === 'loop' || effectiveMode === 'hold_on_last_frame') {
+            states[stateKey] = { animations: [stage.clipId], transitions: [{ default: invertCondition(entry.condition) }] };
+            continue;
+          }
+          if (nextState) {
+            states[stateKey] = { animations: [stage.clipId], transitions: [{ [nextState]: 'query.any_animation_finished' }] };
+          } else {
+            const releaseState = uniqueState(`await_release_${suffix}_${entryIndex + 1}`);
+            states[releaseState] = { animations: [], transitions: [{ default: invertCondition(entry.condition) }] };
+            states[stateKey] = { animations: [stage.clipId], transitions: [{ [releaseState]: 'query.any_animation_finished' }] };
+          }
+        }
       }
-      (states.default as { transitions: Array<Record<string, string>> }).transitions = transitions;
+      (states.default as { transitions: Array<Record<string, string>> }).transitions = defaultTransitions;
       graphs.push({
         initialState: 'default', states, stateNames, sourceMethod: target.name,
         controllerName: target.controllerName, transitionTicks: target.transitionTicks, priority: target.priority,
@@ -890,7 +1033,7 @@ export function synthesizeAnimationControllersFromBytecode(
       candidate.methods.some((method) => [...method.calls, ...method.fieldAccesses].some((reference) => reference.owner === item.name)),
     );
     if (enumCandidates.length === 0) {
-      const lambdaGraphs = recoverLambdaStates(candidate, byName, knownClips, signals.sourceClipIdToExportedClipId);
+      const lambdaGraphs = recoverLambdaStates(candidate, byName, knownClips, signals.sourceClipIdToExportedClipId, signals.animationLoopModes);
       const ownerId = ownerForController(candidate, mobIds, signals.entityClasses ?? [], signals.playerClassNames ?? []);
       if (lambdaGraphs.length > 0 && ownerId) {
         const modId = ownerId.split(':')[0] || 'java_mod';
