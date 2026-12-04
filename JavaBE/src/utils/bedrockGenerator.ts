@@ -1,5 +1,5 @@
 import type { BedrockRemake, ComponentProvenance, DecompileStats, PerMobAuditItem, ProvenanceEntry, RemakeItem, RemakeMechanic, SourceDiscoveryReport, UniversalIRReport } from '@/types/remaker';
-import { createZipArchive, createZipArchiveAsync, type ZipEntry } from '@/utils/zip';
+import { createZipArchive, createZipArchiveAsync, readZipArchive, type ZipEntry } from '@/utils/zip';
 import { preparePackForExport, formatIntegrityLog } from '@/utils/packIntegrity';
 import { createPackFiles, generateDefaultPackIcon } from '@/utils/bedrockPackTemplate';
 import { randomUuid, safeFileId } from '@/utils/bedrockIds';
@@ -2841,6 +2841,76 @@ export async function convertJavaToBedrockAddon(
     ],
     { onProgress: zipProgress('add-on bundle') },
   );
+
+  // Read the actual .mcaddon bytes back and re-check the nested resource pack. This catches
+  // stale/omitted files and proves that the package delivered to the user is the same player rig
+  // that passed the in-memory gate above. The probes run on copies and may not silently repair a
+  // broken archive after it has already been assembled.
+  if (hasPlayerAnimationOutput) {
+    const zipReadLimits = {
+      maxEntries: 10000,
+      maxEntryBytes: 256 * 1024 * 1024,
+      maxTotalBytes: 512 * 1024 * 1024,
+    };
+    const outerEntries = await readZipArchive(zipBytes, zipReadLimits);
+    const resourcePackEntry = outerEntries.find((entry) =>
+      !entry.isDirectory && entry.path.toLowerCase().endsWith('_resources.mcpack'),
+    );
+    if (!resourcePackEntry) {
+      throw new Error('[EXPORT:ARCHIVE-PLAYER-BLOCK] The assembled .mcaddon has no embedded resource pack.');
+    }
+    const nestedEntries = await readZipArchive(resourcePackEntry.data, zipReadLimits);
+    const packageResourceFiles: Record<string, string | Uint8Array> = {};
+    for (const entry of nestedEntries) {
+      if (entry.isDirectory) continue;
+      packageResourceFiles[entry.path] = entry.path.toLowerCase().endsWith('.json')
+        ? new TextDecoder().decode(entry.data)
+        : entry.data;
+    }
+    const entityPaths = Object.keys(packageResourceFiles).filter((entryPath) =>
+      entryPath.toLowerCase().endsWith('.entity.json'),
+    );
+    const baselineProbe = { ...packageResourceFiles };
+    const archiveBaseline = guaranteePlayerBaselineWiring({
+      resourcePackFiles: baselineProbe,
+      onLog: (line) => integrityLog(`[ARCHIVE:PLAYER:BASELINE] ${line}`),
+    });
+    const baselineMutatedArchive = entityPaths.some((entryPath) =>
+      baselineProbe[entryPath] !== packageResourceFiles[entryPath],
+    );
+    const wiringProbe = { ...packageResourceFiles };
+    const archiveWiring = enforcePlayerWiring({
+      modId: remake.id,
+      resourcePackFiles: wiringProbe,
+      onLog: (line) => integrityLog(`[ARCHIVE:PLAYER:WIRING] ${line}`),
+    });
+    const wiringMutatedArchive = entityPaths.some((entryPath) =>
+      wiringProbe[entryPath] !== packageResourceFiles[entryPath],
+    );
+    const archivePlayerFailures = [
+      ...(archiveBaseline.documents.length === 0
+        ? ['The embedded resource pack has no minecraft:player entity.']
+        : []),
+      ...(archiveBaseline.danglingEntries.length > 0
+        ? [`${archiveBaseline.danglingEntries.length} dangling vanilla player animation alias(es).`]
+        : []),
+      ...(baselineMutatedArchive
+        ? ['The embedded resource pack required a vanilla player baseline repair after ZIP assembly.']
+        : []),
+      ...(!archiveWiring.playerEntityFound
+        ? ['The embedded resource pack has no readable player client entity.']
+        : []),
+      ...(archiveWiring.blocking ?? []),
+      ...(wiringMutatedArchive
+        ? ['The embedded resource pack required player controller/clip wiring repairs after ZIP assembly.']
+        : []),
+    ];
+    if (archivePlayerFailures.length > 0) {
+      const details = [...new Set(archivePlayerFailures)].slice(0, 12).join(' | ');
+      throw new Error(`[EXPORT:ARCHIVE-PLAYER-BLOCK] The assembled .mcaddon failed its nested player-package audit: ${details}`);
+    }
+    integrityLog('[EXPORT:ARCHIVE-PLAYER-PASS] Reopened the assembled .mcaddon and verified its embedded player baseline, first-person render binding, controller reachability, animation registration and Molang scope without repairs.');
+  }
 
   // Phase 9 — regression suite: the fixture mods are converted with the same engines the
   // user just ran and compared against their own source evidence, so a conversion
