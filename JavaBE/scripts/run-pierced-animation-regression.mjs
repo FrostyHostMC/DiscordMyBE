@@ -236,7 +236,14 @@ try {
         Object.keys(transition).includes(comboAState?.[0])),
     loopingClipDoesNotUseOneShotCompletion: Boolean(locomotionState)
       && !locomotionState[1].transitions?.some((transition) =>
-        String(Object.values(transition)[0] ?? '').includes('any_animation_finished')),
+        String(Object.values(transition)[0] ?? '').includes('any_animation_finished'))
+      && !locomotionState[1].transitions?.some((transition) =>
+        Object.keys(transition).some((key) => key.startsWith('await_release_'))),
+    loopingClipStaysActiveUntilTriggerClears: Boolean(locomotionState)
+      && locomotionState[1].transitions?.some((transition) =>
+        Object.keys(transition).includes('base') && String(transition.base).includes('!'))
+      && !locomotionState[1].transitions?.some((transition) =>
+        String(Object.values(transition)[0] ?? '').includes('query.anim_time')),
     heldPoseWaitsForConditionRelease: Boolean(heldPoseState)
       && !heldPoseState[1].transitions?.some((transition) =>
         String(Object.values(transition)[0] ?? '').includes('any_animation_finished'))
@@ -429,7 +436,7 @@ try {
   const assertions = [
     { id: 'player-controller-one-shot-release-latch', expected: true, actual: controllerStateRegression.oneShotWaitsForConditionRelease && controllerStateRegression.releaseStateIsSilentAndWaitsForFalseCondition, passed: controllerStateRegression.oneShotWaitsForConditionRelease && controllerStateRegression.releaseStateIsSilentAndWaitsForFalseCondition },
     { id: 'player-controller-shared-condition-variants-do-not-cycle', expected: true, actual: controllerStateRegression.sharedConditionVariantsAdvanceOnceWithoutCycling, passed: controllerStateRegression.sharedConditionVariantsAdvanceOnceWithoutCycling },
-    { id: 'player-controller-loop-and-held-pose-modes-remain-distinct', expected: true, actual: controllerStateRegression.loopingClipDoesNotUseOneShotCompletion && controllerStateRegression.heldPoseWaitsForConditionRelease, passed: controllerStateRegression.loopingClipDoesNotUseOneShotCompletion && controllerStateRegression.heldPoseWaitsForConditionRelease },
+    { id: 'player-controller-loop-and-held-pose-modes-remain-distinct', expected: true, actual: controllerStateRegression.loopingClipDoesNotUseOneShotCompletion && controllerStateRegression.loopingClipStaysActiveUntilTriggerClears && controllerStateRegression.heldPoseWaitsForConditionRelease, passed: controllerStateRegression.loopingClipDoesNotUseOneShotCompletion && controllerStateRegression.loopingClipStaysActiveUntilTriggerClears && controllerStateRegression.heldPoseWaitsForConditionRelease },
     { id: 'animation-sound-and-particle-event-locators-preserved', expected: true, actual: eventMetadataPreserved, passed: eventMetadataPreserved },
     { id: 'unsupported-animation-event-fields-reported-not-silently-dropped', expected: true, actual: eventLossReported, passed: eventLossReported },
     { id: 'unrelated-java-api-hit-does-not-activate-a-clip', expected: 'unresolved', actual: unrelatedTrigger?.status ?? 'missing', passed: unrelatedTrigger?.status === 'unresolved' && !unrelatedTrigger.condition },

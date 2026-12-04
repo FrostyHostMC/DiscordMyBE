@@ -231,7 +231,7 @@ export function synthesizePlayerAnimationController(options: {
     planned.push(state);
     const group = conditionGroups.get(condition) ?? [];
     if (group.length > 0) {
-      sharedConditions.push(`${trigger.clipId} shares a source activation condition with ${group[0].clipId}; the controller retains both clips and rotates through the group instead of dropping either.`);
+      sharedConditions.push(`${trigger.clipId} shares a source activation condition with ${group[0].clipId}; the controller retains both clips and sequences the group once per activation instead of dropping either.`);
     }
     group.push(state);
     conditionGroups.set(condition, group);
@@ -280,7 +280,10 @@ export function synthesizePlayerAnimationController(options: {
       transitions.push({ base: `!(${state.condition})` });
 
       const next = group[index + 1];
-      const canAdvanceByTime = state.duration !== null && !state.holdOnLastFrame;
+      // A lone looping clip is a locomotion state, not a timed one-shot: its animation_length
+      // describes one cycle, not the end of the source state. Time-based sequencing is only used
+      // when several clips share one coarse condition and must be visited in order.
+      const canAdvanceByTime = group.length > 1 && state.duration !== null && !state.holdOnLastFrame;
       const completion = state.loopOnce
         ? 'query.any_animation_finished'
         : canAdvanceByTime
@@ -291,9 +294,12 @@ export function synthesizePlayerAnimationController(options: {
         // Same-condition variants are played once in deterministic source-priority order. They
         // no longer wrap back to the first clip while the coarse Bedrock condition stays true.
         transitions.push({ [next.key]: completion });
-      } else if (!next && completion) {
+      } else if (!next && state.loopOnce) {
         // Latch a completed one-shot until its source condition falls. Returning straight to
         // base here would immediately replay it on the next frame while the condition is still true.
+        transitions.push({ [releaseKey]: 'query.any_animation_finished' });
+        releaseStateRequired = true;
+      } else if (!next && group.length > 1 && completion) {
         transitions.push({ [releaseKey]: completion });
         releaseStateRequired = true;
       } else if (next && !completion) {
