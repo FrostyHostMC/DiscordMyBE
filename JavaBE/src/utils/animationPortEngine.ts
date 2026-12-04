@@ -838,6 +838,29 @@ export function portMobAndPlayerAnimations(
     entityClasses: controllerSignals?.entityClasses,
     playerClassNames: playerEvidence.playerModelClasses,
   });
+  // Apply PAL RawAnimation field loop overrides to exported player clips before the
+  // final player animation file is merged. Java thenLoop/thenPlayAndHold override JSON loop flags.
+  let playerAnimationLoopOverridesApplied = 0;
+  for (const controller of controllerSynthesis.controllers) {
+    if (controller.ownerId !== 'player') continue;
+    for (const [clipId, loop] of Object.entries(controller.animationLoopOverrides ?? {})) {
+      const clip = playerRigBridge.clips[clipId];
+      if (!clip) continue;
+      clip.loop = loop;
+      playerAnimationLoopOverridesApplied += 1;
+    }
+  }
+  if (playerAnimationLoopOverridesApplied > 0) {
+    const playerAnimationFile = JSON.stringify(
+      { format_version: '1.8.0', animations: playerRigBridge.clips },
+      null,
+      2,
+    );
+    resourcePackFiles['animations/player_ported.animation.json'] = playerAnimationFile;
+    if (playerWiring?.files) playerWiring.files['animations/player_ported.animation.json'] = playerAnimationFile;
+    log(`[PLAYER-ANIMATION] Applied ${playerAnimationLoopOverridesApplied} PAL RawAnimation loop override(s) from static field bindings.`);
+  }
+
   if (controllerSynthesis.analysis.controllerCandidates > 0) {
     log(
       `[ANIMATION:BYTECODE] Inspected ${controllerSynthesis.analysis.bytecodeClassesInspected} animation-related class file(s); ${controllerSynthesis.analysis.controllerCandidates} controller candidate(s), ${controllerSynthesis.analysis.stateEnumsFound} enum state type(s), ${controllerSynthesis.analysis.completeGraphsRecovered} complete graph(s) recovered.`,

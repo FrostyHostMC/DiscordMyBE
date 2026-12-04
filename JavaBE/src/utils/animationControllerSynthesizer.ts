@@ -25,6 +25,8 @@ export interface SynthesizedController {
   sourceClass: string;
   /** PAL animation-layer priority; larger values are evaluated later and can override lower layers. */
   priority?: number;
+  /** Loop overrides recovered from PAL RawAnimation static fields. */
+  animationLoopOverrides?: Record<string, boolean | 'hold_on_last_frame'>;
   kind: 'animation-controller' | 'state-machine';
   states: string[];
   json: string;
@@ -133,6 +135,144 @@ function lambdaTargets(method: JvmMethodIR): Array<{
 function isStringConstant(instruction: JvmInstruction): string | null {
   const value = instruction.constant?.value;
   return instruction.mnemonic.startsWith('ldc') && typeof value === 'string' ? value : null;
+}
+
+interface RawAnimationFieldBinding {
+  clipId: string;
+  loopOverride?: boolean | 'hold_on_last_frame';
+}
+
+function resourceLocationToClipId(resourceLocation: string, known: Set<string>): string | null {
+  const trimmed = resourceLocation.trim();
+  const separator = trimmed.indexOf(':');
+  if (separator <= 0) return known.has(trimmed) ? trimmed : null;
+  const namespace = trimmed.slice(0, separator);
+  const resourcePath = trimmed.slice(separator + 1).replace(/\\/g, '/').replace(/\.json$/i, '');
+  const dottedPath = resourcePath.replace(/\//g, '.');
+  const basename = dottedPath.split('.').pop() ?? dottedPath;
+  const exactCandidates = [
+    `animation.${namespace}.${dottedPath}`,
+    `animation.${namespace}.${basename}`,
+  ];
+  for (const candidate of exactCandidates) if (known.has(candidate)) return candidate;
+  const matches = [...known].filter((clipId) =>
+    clipId.includes(`.${namespace}.`) &&
+    (clipId.endsWith(`.${dottedPath}`) || clipId.endsWith(`.${basename}`)),
+  );
+  return matches.length === 1 ? matches[0] : null;
+}
+
+/**
+ * PAL caches RawAnimation instances in static fields and references them from controller lambdas.
+ * Resolve one-stage thenPlay/thenLoop/thenPlayAndHold fields across all classes in the archive.
+ * Multi-stage chains are deliberately withheld rather than flattened into a guessed clip.
+ */
+function recoverRawAnimationFieldBindings(
+  classes: JvmClassIR[],
+  knownClips: Set<string>,
+): Map<string, RawAnimationFieldBinding> {
+  const bindings = new Map<string, RawAnimationFieldBinding>();
+  const staticStringFields = new Map<string, string>();
+  for (const ownerClass of classes) {
+    for (const field of ownerClass.fields) {
+      if (field.descriptor === 'Ljava/lang/String;' && typeof field.constant?.value === 'string') {
+        staticStringFields.set(`${ownerClass.name}#${field.name}`, field.constant.value);
+      }
+    }
+  }
+
+  const segmentFor = (method: JvmMethodIR, endIndex: number): JvmInstruction[] => {
+    let startIndex = 0;
+    for (let index = endIndex - 1; index >= 0; index -= 1) {
+      if (method.instructions[index].opcode === 0xb3) {
+        startIndex = index + 1;
+        break;
+      }
+    }
+    return method.instructions.slice(startIndex, endIndex + 1);
+  };
+
+  const resolveStrings = (instructions: JvmInstruction[]): string[] => instructions.flatMap((instruction) => {
+    const direct = isStringConstant(instruction);
+    if (direct) return [direct];
+    if (instruction.opcode === 0xb2 && instruction.constant?.descriptor === 'Ljava/lang/String;' &&
+        instruction.constant.owner && instruction.constant.name) {
+      const value = staticStringFields.get(`${instruction.constant.owner}#${instruction.constant.name}`);
+      return value ? [value] : [];
+    }
+    return [];
+  });
+
+  const resourceLocationFrom = (instructions: JvmInstruction[]): string | null => {
+    const strings = resolveStrings(instructions);
+    const factory = instructions.find((entry) =>
+      ['fromNamespaceAndPath', 'parse', 'tryParse', 'of'].includes(String(entry.constant?.name ?? '')),
+    );
+    if (factory?.constant?.name === 'fromNamespaceAndPath' && strings.length >= 2) {
+      return `${strings[strings.length - 2]}:${strings[strings.length - 1]}`;
+    }
+    return strings.find((value) => value.includes(':')) ??
+      (strings.length >= 2 ? `${strings[strings.length - 2]}:${strings[strings.length - 1]}` : null);
+  };
+
+  const identifierFields = new Map<string, string>();
+  for (const ownerClass of classes) {
+    for (const method of ownerClass.methods) {
+      for (let index = 0; index < method.instructions.length; index += 1) {
+        const instruction = method.instructions[index];
+        const field = instruction.constant;
+        if (instruction.opcode !== 0xb3 || field?.kind !== 'Fieldref' ||
+            !field.owner || !field.name || !/Identifier|ResourceLocation/.test(field.descriptor ?? '')) continue;
+        const resourceLocation = resourceLocationFrom(segmentFor(method, index));
+        if (resourceLocation) identifierFields.set(`${field.owner}#${field.name}`, resourceLocation);
+      }
+    }
+  }
+
+  for (const ownerClass of classes) {
+    for (const method of ownerClass.methods) {
+      for (let index = 0; index < method.instructions.length; index += 1) {
+        const instruction = method.instructions[index];
+        const field = instruction.constant;
+        if (instruction.opcode !== 0xb3 || field?.kind !== 'Fieldref' ||
+            !field.owner || !field.name || !/RawAnimation/.test(field.descriptor ?? '')) continue;
+        const segment = segmentFor(method, index);
+        const identifiers = segment
+          .filter((entry) => entry.opcode === 0xb2 && /Identifier|ResourceLocation/.test(entry.constant?.descriptor ?? ''))
+          .map((entry) => entry.constant)
+          .filter((reference) => Boolean(reference?.owner && reference.name))
+          .map((reference) => identifierFields.get(`${reference!.owner}#${reference!.name}`))
+          .filter((value): value is string => Boolean(value));
+        const resourceLocations = [...new Set(identifiers.length > 0 ? identifiers : [resourceLocationFrom(segment)].filter((value): value is string => Boolean(value)))];
+        const stageCalls = segment.filter((entry) =>
+          ['thenPlay', 'thenLoop', 'thenPlayAndHold', 'thenPlayXTimes', 'thenWait', 'then'].includes(String(entry.constant?.name ?? '')),
+        );
+        if (resourceLocations.length !== 1 || stageCalls.length !== 1) continue;
+        const clipId = resourceLocationToClipId(resourceLocations[0], knownClips);
+        if (!clipId) continue;
+        const stageName = String(stageCalls[0].constant?.name ?? '');
+        let loopOverride: boolean | 'hold_on_last_frame' | undefined;
+        if (stageName === 'thenLoop') loopOverride = true;
+        else if (stageName === 'thenPlayAndHold') loopOverride = 'hold_on_last_frame';
+        else if (stageName === 'thenPlay') loopOverride = undefined;
+        else if (stageName === 'then') {
+          const loopType = segment.find((entry) =>
+            entry.constant?.kind === 'Fieldref' &&
+            /LoopType/.test(entry.constant.owner ?? '') &&
+            typeof entry.constant.name === 'string',
+          )?.constant?.name;
+          if (loopType === 'LOOP') loopOverride = true;
+          else if (loopType === 'HOLD_ON_LAST_FRAME') loopOverride = 'hold_on_last_frame';
+          else if (loopType === 'PLAY_ONCE') loopOverride = false;
+        } else {
+          // thenPlayXTimes and thenWait need a sequence IR rather than a single-clip shortcut.
+          continue;
+        }
+        bindings.set(`${field.owner}#${field.name}`, { clipId, loopOverride });
+      }
+    }
+  }
+  return bindings;
 }
 
 function stateReferences(instructions: JvmInstruction[], enumName: string, names: Set<string>): string[] {
@@ -266,14 +406,25 @@ function blockAt(method: JvmMethodIR, offset: number) {
   return method.blocks.find((block) => block.start === offset);
 }
 
-function clipIdsInBlock(method: JvmMethodIR, blockStart: number, known: Set<string>): string[] {
+function clipIdsInBlock(
+  method: JvmMethodIR,
+  blockStart: number,
+  known: Set<string>,
+  rawAnimationFields: Map<string, RawAnimationFieldBinding> = new Map(),
+): string[] {
   const block = blockAt(method, blockStart);
   if (!block) return [];
   const offsets = new Set(block.instructionOffsets);
-  return [...new Set(method.instructions
-    .filter((instruction) => offsets.has(instruction.offset))
+  const instructions = method.instructions.filter((instruction) => offsets.has(instruction.offset));
+  const stringClips = instructions
     .map(isStringConstant)
-    .filter((value): value is string => Boolean(value && known.has(value))))];
+    .filter((value): value is string => Boolean(value && known.has(value)));
+  const fieldClips = instructions
+    .filter((instruction) => instruction.opcode === 0xb2 && instruction.constant?.kind === 'Fieldref' &&
+      /RawAnimation/.test(instruction.constant.descriptor ?? '') && instruction.constant.owner && instruction.constant.name)
+    .map((instruction) => rawAnimationFields.get(`${instruction.constant!.owner}#${instruction.constant!.name}`)?.clipId)
+    .filter((value): value is string => Boolean(value));
+  return [...new Set([...stringClips, ...fieldClips])];
 }
 
 function recoverInitialState(controller: JvmClassIR, enumClass: JvmClassIR, states: Set<string>): string | null {
@@ -517,7 +668,9 @@ function recoverLambdaStates(
   const graphs: Array<{
     initialState: string; states: Record<string, unknown>; stateNames: string[];
     sourceMethod: string; controllerName: string; transitionTicks?: number; priority?: number;
+    animationLoopOverrides: Record<string, boolean | 'hold_on_last_frame'>;
   }> = [];
+  const rawAnimationFields = recoverRawAnimationFieldBindings([...byName.values()], knownClips);
   const seenMethods = new Set<string>();
   for (const registrationMethod of controller.methods) {
     for (const target of lambdaTargets(registrationMethod)) {
@@ -528,9 +681,18 @@ function recoverLambdaStates(
       const lambdaMethod = lambdaClass?.methods.find((method) => method.name === target.name && (!target.descriptor || method.descriptor === target.descriptor));
       if (!lambdaMethod) continue;
       const recovered = new Map<string, { clip: string; condition: string; order: number }>();
+      const animationLoopOverrides: Record<string, boolean | 'hold_on_last_frame'> = {};
       let order = 0;
       for (const block of lambdaMethod.blocks) {
-        const clips = clipIdsInBlock(lambdaMethod, block.start, knownClips);
+        const clips = clipIdsInBlock(lambdaMethod, block.start, knownClips, rawAnimationFields);
+        const blockInstructions = lambdaMethod.instructions.filter((instruction) => block.instructionOffsets.includes(instruction.offset));
+        const rawField = blockInstructions.find((instruction) => instruction.opcode === 0xb2 &&
+          instruction.constant?.kind === 'Fieldref' && /RawAnimation/.test(instruction.constant.descriptor ?? '') &&
+          instruction.constant.owner && instruction.constant.name);
+        const rawBinding = rawField?.constant
+          ? rawAnimationFields.get(`${rawField.constant.owner}#${rawField.constant.name}`)
+          : undefined;
+        if (rawBinding?.loopOverride !== undefined) animationLoopOverrides[rawBinding.clipId] = rawBinding.loopOverride;
         if (clips.length !== 1) continue;
         const condition = combinePathConditions(pathConditionsToBlock(lambdaMethod, block.start));
         if (!condition) continue;
@@ -564,6 +726,7 @@ function recoverLambdaStates(
       graphs.push({
         initialState: 'default', states, stateNames, sourceMethod: target.name,
         controllerName: target.controllerName, transitionTicks: target.transitionTicks, priority: target.priority,
+        animationLoopOverrides,
       });
     }
   }
@@ -674,6 +837,7 @@ export function synthesizeAnimationControllersFromBytecode(
           controllers.push({
             filePath, controllerId, ownerId, sourceClass: candidate.name,
             priority: lambdaGraph.priority,
+            animationLoopOverrides: lambdaGraph.animationLoopOverrides,
             kind: 'animation-controller', states: lambdaGraph.stateNames, json,
           });
           controllerIdsByOwner[ownerId] = [...(controllerIdsByOwner[ownerId] ?? []), controllerId];

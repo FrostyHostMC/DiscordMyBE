@@ -343,7 +343,7 @@ try {
   const palHandler = methodIR('lambda$palHandler$0', [
     ins(0, 'invokevirtual', 0xb6, method('com.zigythebird.playeranimcore.animation.AnimationData', 'isMoving')),
     ins(3, 'ifeq', 0x99, undefined, [20]),
-    ins(10, 'ldc', 0x12, string('animation.fixture.pal_walk')),
+    ins(10, 'getstatic', 0xb2, { index: 40, tag: 9, kind: 'Fieldref', owner: 'fixture.PalController', name: 'PAL_WALK', descriptor: 'Lcom/zigythebird/playeranimcore/animation/RawAnimation;' }),
     ins(11, 'return', 0xb1),
     ins(20, 'invokevirtual', 0xb6, method('com.zigythebird.playeranimcore.animation.AnimationData', 'isFirstPersonPass')),
     ins(23, 'ifeq', 0x99, undefined, [50]),
@@ -365,8 +365,24 @@ try {
   const palController = {
     path: 'fixture/PalController.class', name: 'fixture.PalController',
     superName: 'java.lang.Object', interfaces: [], access: 0x0001,
-    majorVersion: 61, minorVersion: 0, fields: [],
-    methods: [palLayerRegistration, palHandler],
+    majorVersion: 61, minorVersion: 0,
+    fields: [
+      { name: 'MOD_ID', descriptor: 'Ljava/lang/String;', access: 0x0018, constant: { index: 60, tag: 8, kind: 'String', value: 'fixture' } },
+      { name: 'PAL_WALK_ID', descriptor: 'Lnet/minecraft/resources/Identifier;', access: 0x0008 },
+      { name: 'PAL_WALK', descriptor: 'Lcom/zigythebird/playeranimcore/animation/RawAnimation;', access: 0x0008 },
+    ],
+    methods: [palLayerRegistration, palHandler, methodIR('<clinit>', [
+      ins(0, 'getstatic', 0xb2, { index: 61, tag: 9, kind: 'Fieldref', owner: 'fixture.PalController', name: 'MOD_ID', descriptor: 'Ljava/lang/String;' }),
+      ins(3, 'ldc', 0x12, string('pal_walk')),
+      ins(4, 'invokestatic', 0xb8, method('net.minecraft.resources.Identifier', 'fromNamespaceAndPath')),
+      ins(7, 'putstatic', 0xb3, { index: 62, tag: 9, kind: 'Fieldref', owner: 'fixture.PalController', name: 'PAL_WALK_ID', descriptor: 'Lnet/minecraft/resources/Identifier;' }),
+      ins(10, 'invokestatic', 0xb8, method('com.zigythebird.playeranim.PlayerRawAnimationBuilder', 'begin')),
+      ins(13, 'getstatic', 0xb2, { index: 63, tag: 9, kind: 'Fieldref', owner: 'fixture.PalController', name: 'PAL_WALK_ID', descriptor: 'Lnet/minecraft/resources/Identifier;' }),
+      ins(16, 'invokevirtual', 0xb6, method('com.zigythebird.playeranim.PlayerRawAnimationBuilder', 'thenLoop')),
+      ins(19, 'invokevirtual', 0xb6, method('com.zigythebird.playeranim.PlayerRawAnimationBuilder', 'build')),
+      ins(22, 'putstatic', 0xb3, { index: 64, tag: 9, kind: 'Fieldref', owner: 'fixture.PalController', name: 'PAL_WALK', descriptor: 'Lcom/zigythebird/playeranimcore/animation/RawAnimation;' }),
+      ins(25, 'return', 0xb1),
+    ], [block(0, [0,3,4,7,10,13,16,19,22,25])])],
     references: [], bootstrapMethods: [], decodeWarnings: [],
   };
   const palResult = synthesizeAnimationControllersFromBytecode(['player'], {
@@ -390,6 +406,7 @@ try {
   if (!palWalkCondition || !String(palWalkCondition).includes('> 0.015') ||
       !palFirstPersonCondition || !palGraph.states.state_pal_walk ||
       palResult.controllers[0].priority !== 1000 ||
+      palResult.controllers[0].animationLoopOverrides?.['animation.fixture.pal_walk'] !== true ||
       Object.values(palGraph.states).some((state) => state.blend_transition !== undefined)) {
     throw new Error('PAL movement/first-person predicates or factory priority semantics were not preserved: ' + JSON.stringify(palGraph));
   }
