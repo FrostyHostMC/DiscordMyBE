@@ -361,9 +361,11 @@ function recoverRawAnimationFieldBindings(
             .filter((reference) => Boolean(reference?.owner && reference.name))
             .map((reference) => identifierFields.get(`${reference!.owner}#${reference!.name}`))
             .filter((value): value is string => Boolean(value));
-          const resourceLocations = [...new Set(identifierReferences.length > 0
-            ? identifierReferences
-            : [resourceLocationFrom(stageSegment)].filter((value): value is string => Boolean(value))];
+          const resourceLocations = [...new Set(
+            identifierReferences.length > 0
+              ? identifierReferences
+              : [resourceLocationFrom(stageSegment)].filter((value): value is string => Boolean(value)),
+          )];
           if (resourceLocations.length !== 1) { supported = false; break; }
           const clipId = resourceLocationToClipId(resourceLocations[0], knownClips, sourceClipIdToExportedClipId);
           if (!clipId) { supported = false; break; }
