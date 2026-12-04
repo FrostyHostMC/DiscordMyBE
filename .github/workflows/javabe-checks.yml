@@ -39,6 +39,8 @@ jobs:
         run: pnpm install --no-frozen-lockfile
       - name: Build Activity
         run: pnpm build
+      - name: Run the complete JavaBE porter regression suite
+        run: node scripts/run-full-regression-suite.mjs
       - name: Checkout pinned Serious Player Animations 1.1.1 source
         uses: actions/checkout@v4
         with:
