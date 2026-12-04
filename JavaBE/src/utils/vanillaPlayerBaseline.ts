@@ -31,9 +31,6 @@ export const VANILLA_PLAYER_GEOMETRY: Record<string, string> = {
   "default": "geometry.humanoid.custom",
   "cape": "geometry.cape"
 };
-/** Mojang's current player.entity.json baseline values (1.26.0). */
-export const VANILLA_PLAYER_SCALE = '0.9375';
-export const VANILLA_PLAYER_SHOULD_UPDATE_EFFECTS_OFFSCREEN = '1.0';
 export const VANILLA_PLAYER_INITIALIZE: string[] = [
   "v.is_holding_right = 0.0;",
   "v.is_blinking = 0.0;",
