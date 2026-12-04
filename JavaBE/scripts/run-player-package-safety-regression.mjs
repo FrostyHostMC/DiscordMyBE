@@ -235,7 +235,7 @@ try {
 
   process.stdout.write(JSON.stringify({
     status: 'passed',
-    assertions: 11,
+    assertions: 24,
     checks: [
       'startup progress is explicitly declared rather than assumed engine-provided',
       'first-person classification requires an explicit tag and arm/hand-only tracks',
