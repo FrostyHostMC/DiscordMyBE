@@ -34,6 +34,7 @@ import { buildConversionManifest, formatConversionManifestLog } from '@/utils/co
 import { runRegressionSuite } from '@/utils/regressionSuite';
 import { applyCanonicalGeometryRegistry } from '@/utils/geometryRegistry';
 import { rebuildTextureAtlases } from '@/utils/textureAtlasBuilder';
+import { isVanillaRetextureEntry, portVanillaResourcePack } from '@/utils/vanillaResourcePackPort';
 import { runBedrockSchemaGate } from '@/utils/bedrockSchemaGate';
 import { runPostProcessPass } from '@/utils/bedrockPostProcess';
 import { enforceItemIconsAndBlockGeometry } from '@/utils/itemIconAtlas';
@@ -1400,10 +1401,17 @@ export async function convertJavaToBedrockAddon(
   options: ConvertJavaToBedrockOptions,
 ): Promise<RemakeResult> {
   setAutoUpscaleLegacyTextures(options.enableUpscaling);
+  // Vanilla-namespace block/item textures and OptiFine connected-texture files retexture the game's own
+  // content, they are not a mod's content. They are handled by the vanilla resource-pack port below, so
+  // the mod-content stages never see them and cannot invent a block or item named after a vanilla one.
+  const vanillaRetextureEntries = (options.entries ?? []).filter((entry) => isVanillaRetextureEntry(entry.path));
+  const modContentEntries = vanillaRetextureEntries.length
+    ? (options.entries ?? []).filter((entry) => !isVanillaRetextureEntry(entry.path))
+    : options.entries;
   const remake = await generateBedrockRemake(
     options.brief,
     options.fileName,
-    options.entries,
+    modContentEntries,
     options.onLog,
     options.decompileData?.stats,
     options.onAutoRepairTrigger,
@@ -1582,6 +1590,18 @@ export async function convertJavaToBedrockAddon(
     onLog: integrityLog,
   });
   if (remake.parityHealth) remake.parityHealth.pbrMaterials = pbrMaterials;
+
+  // Vanilla retexture content (plain vanilla-namespace block/item PNGs and OptiFine connected-texture rules)
+  // becomes Bedrock overrides of the matching vanilla textures. Table-driven, nothing per pack.
+  try {
+    await portVanillaResourcePack({
+      entries: options.entries ?? [],
+      resourcePackFiles: remake.resourcePackFiles,
+      onLog: integrityLog,
+    });
+  } catch (error) {
+    integrityLog(`[VANILLA-PACK:WARN] Vanilla texture port could not run: ${error instanceof Error ? error.message : String(error)}`);
+  }
 
   // Client entity linking on the exact pack that ships. A behavior entity without
   // `entity/<name>.entity.json` has no visual definition at all and renders invisible in game,
@@ -2676,8 +2696,12 @@ export async function convertJavaToBedrockAddon(
   remake.playerWiringEnforcement = finalPlayerWiringEnforcement;
   if (remake.parityHealth) remake.parityHealth.playerWiringEnforcement = finalPlayerWiringEnforcement;
 
+  // Player clips only count when the animation port engine itself bound them to the player (it sets
+  // playerAnimationPort / playerEntityWiring only with real player evidence). A mob pack whose clip
+  // names merely look like player clips must not be blocked for lacking a player client entity.
+  const portEngineBoundPlayer = Boolean(remake.playerAnimationPort) || Boolean(remake.playerEntityWiring);
   const hasPlayerAnimationOutput =
-    expectedPlayerClipIds.length > 0 || (remake.playerEntityWiring?.clipsRegistered ?? 0) > 0;
+    (portEngineBoundPlayer && expectedPlayerClipIds.length > 0) || (remake.playerEntityWiring?.clipsRegistered ?? 0) > 0;
   const expectedControllerDrivenClips = remake.playerEntityWiring?.controllerDrivenClips ?? [];
   const missingControllerDrivenClips = expectedControllerDrivenClips.filter((clipId) =>
     !finalPlayerWiringEnforcement.controllerClipsReachable.includes(clipId),

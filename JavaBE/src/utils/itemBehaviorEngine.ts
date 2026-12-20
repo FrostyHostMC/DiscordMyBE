@@ -212,6 +212,9 @@ export function inferItemBehaviorProfiles(
   for (const item of items) {
     const classification = item.classification ?? context.classify({ id: item.id, name: item.name });
     item.classification = classification;
+    if (item.damage === undefined && classification.declaredDamage !== undefined) item.damage = classification.declaredDamage;
+    if (item.durability === undefined && classification.declaredDurability !== undefined) item.durability = classification.declaredDurability;
+    if (!item.slot && classification.slot) item.slot = classification.slot;
     profiles[item.id] = profileFor(item, classification);
   }
   return profiles;

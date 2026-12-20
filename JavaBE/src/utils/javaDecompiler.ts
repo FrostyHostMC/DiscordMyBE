@@ -251,8 +251,18 @@ function parseJavaClass(data: Uint8Array): ParsedClass | null {
       if (ref?.tag !== 9 || !ref.ref1 || !ref.ref2) return '';
       const nameType = cpEntries[ref.ref2];
       if (nameType?.tag !== 12) return '';
-      return `${getUtf8(ref.ref1).replace(/\\//g, '.')}.${getUtf8(nameType.ref1)}`;
+      return `${getUtf8(ref.ref1).replace(/\//g, '.')}.${getUtf8(nameType.ref1)}`;
     };
+    // Methodref (10) and InterfaceMethodref (11): "owner.name", the same shape the field resolver returns.
+    const resolveMethodReference = (index: number): string => {
+      const ref = cpEntries[index];
+      if ((ref?.tag !== 10 && ref?.tag !== 11) || !ref.ref1 || !ref.ref2) return '';
+      const nameType = cpEntries[ref.ref2];
+      if (nameType?.tag !== 12) return '';
+      return `${getUtf8(ref.ref1).replace(/\//g, '.')}.${getUtf8(nameType.ref1)}`;
+    };
+    // Filled by collectOpcodeSignatures, read afterwards when the class role is decided.
+    let classCallText = '';
     const collectOpcodeSignatures = (): string[] => {
       let cursor = offset;
       const signatures = new Set<string>();
@@ -398,7 +408,7 @@ function parseJavaClass(data: Uint8Array): ParsedClass | null {
           cursor = attributeStart + attributeLength;
         }
       }
-      const classCallText = classCalls.join(' ');
+      classCallText = classCalls.join(' ');
       const stateSetterCall = /(?:set|change|switch|transition|enter|exit|advance|next|update)[a-z0-9_$]*(?:state|phase|mode|form)/;
       const stateReceiverCall = /(?:state|phase|mode|form)[a-z0-9_$]*(?:set|change|switch|transition|enter|exit|advance|next|update)/;
       const hasStateTransitionCall = stateSetterCall.test(classCallText) || stateReceiverCall.test(classCallText);

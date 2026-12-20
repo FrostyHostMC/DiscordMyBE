@@ -41,7 +41,7 @@ export function MolangSandbox({ initialExpression, onClose }: Props) {
     const max = Number(maximum);
     if (!Number.isFinite(min) || !Number.isFinite(max) || min > max) {
       setResult({ error: 'Set a valid output range with minimum no greater than maximum.' });
-      void playWarning().catch(() => undefined);
+      void Promise.resolve(playWarning()).catch(() => undefined);
       return;
     }
     try {
@@ -49,13 +49,13 @@ export function MolangSandbox({ initialExpression, onClose }: Props) {
       const passed = value >= min && value <= max;
       setResult({ value, passed });
       if (passed) {
-        void playSuccess().catch(() => undefined);
+        void Promise.resolve(playSuccess()).catch(() => undefined);
       } else {
-        void playWarning().catch(() => undefined);
+        void Promise.resolve(playWarning()).catch(() => undefined);
       }
     } catch (error) {
       setResult({ error: error instanceof Error ? error.message : 'This expression could not be evaluated.' });
-      void playWarning().catch(() => undefined);
+      void Promise.resolve(playWarning()).catch(() => undefined);
     }
   };
 

@@ -123,6 +123,8 @@ export function validateAnimationRuntime(input: {
   fidelity?: AnimationFidelityReport;
   /** Clips the discovery pass recovered from the archive (stage 1 evidence). */
   extractedClips?: number;
+  /** Clip ids the discovery pass recovered; when given, its distinct count wins over extractedClips. */
+  extractedClipIds?: string[];
   /** Clips the interpretation IR produced (stage 2 evidence). */
   interpretedClips?: number;
   /** Clips the pipeline intended to make playable; an orphan among them is a hard failure. */

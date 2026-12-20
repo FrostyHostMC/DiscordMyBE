@@ -172,11 +172,11 @@ export default function App() {
       setExportStatus(`Export failed: ${message}`); appendLog(`[EXPORT ERROR] ${message}`); playError();
     } finally { setExporting(false); }
   };
-  const handleRunRegression = () => {
+  const handleRunRegression = async () => {
     setRegressionRunning(true);
     try {
       appendLog('[REGRESSION] Running built-in conversion checks...');
-      const report = runRegressionSuite({ onLog: appendLog });
+      const report = await runRegressionSuite({ onLog: appendLog });
       setRegression(report); appendLog(`[REGRESSION] ${report.summary}`); playSuccess();
     } catch (err) { appendLog(`[REGRESSION:ERROR] ${err instanceof Error ? err.message : String(err)}`); playError(); }
     finally { setRegressionRunning(false); }

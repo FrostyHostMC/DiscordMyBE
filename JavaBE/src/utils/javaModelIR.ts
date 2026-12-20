@@ -1,3 +1,4 @@
+import { resolveVanillaBedrockTexture } from '@/utils/vanillaTextureMap';
 import type { AssetIndex, JavaElement, JavaModel } from '@/utils/assetIndex';
 import { lookupTextureByRef } from '@/utils/assetIndex';
 
@@ -295,12 +296,24 @@ export function buildIntermediateModel(input: JavaModelInput): IntermediateModel
       const texture = lookupTextureByRef(index, ref);
       resolvedTextures[key] = texture ? texture.tail || texture.stem : null;
       if (!texture) {
-        diagnostics.push({
-          code: 'missing_texture',
-          severity: 'warning',
-          target: `${modelId}:${key}`,
-          detail: `Texture reference "${ref}" has no matching PNG in the archive — texture stays UNMATCHED (nothing is substituted).`,
-        });
+        const vanilla = resolveVanillaBedrockTexture(ref);
+        if (vanilla) {
+          // The game itself ships this texture, so it is not a missing file. The reference is recorded
+          // with its Bedrock path; binding a converted block to it is a separate output step.
+          diagnostics.push({
+            code: 'vanilla_texture_reference',
+            severity: 'info',
+            target: `${modelId}:${key}`,
+            detail: `Texture reference "${ref}" is a vanilla texture, not part of the archive; it corresponds to Bedrock's own "${vanilla}". No file is shipped for it.`,
+          });
+        } else {
+          diagnostics.push({
+            code: 'missing_texture',
+            severity: 'warning',
+            target: `${modelId}:${key}`,
+            detail: `Texture reference "${ref}" has no matching PNG in the archive — texture stays UNMATCHED (nothing is substituted).`,
+          });
+        }
       }
       if (/(^|[/_-])(ctm|connected|optifine|skyblend)/i.test(ref)) {
         diagnostics.push({

@@ -160,7 +160,7 @@ export function simulateBedrockRuntime(
     behManifest = JSON.parse(typeof rawBeh === 'string' ? rawBeh : new TextDecoder().decode(rawBeh));
     const hasHeaderUuid = Boolean(behManifest?.header?.uuid && behManifest.header.uuid.length === 36);
     check('manifest', 'manifest.json (BP)', hasHeaderUuid, 'Behavior manifest missing valid header UUID', 'Malformed manifest.json header');
-    check('manifest', 'manifest.json (BP)', Array.isArray(behManifest?.modules) && behManifest.modules.length >= 2, 'Behavior manifest missing data or script module', 'Missing script API entry module');
+    check('manifest', 'manifest.json (BP)', Array.isArray(behManifest?.modules) && behManifest.modules.length >= (Object.keys(behaviorPackFiles).some(f => /^scripts\/.+\.js$/i.test(f)) ? 2 : 1), 'Behavior manifest missing data or script module', 'Missing script API entry module');
     check('manifest', 'manifest.json (BP)', behManifest?.header?.min_engine_version && Array.isArray(behManifest.header.min_engine_version), 'Behavior manifest missing min_engine_version', 'Engine version constraint missing');
   } catch (e) {
     check('manifest', 'manifest.json (BP)', false, 'Behavior manifest JSON parse failure', String(e));
@@ -919,7 +919,9 @@ export function simulateBedrockRuntime(
         const key = p.toLowerCase();
         if (checkedRefs.has(key)) return;
         checkedRefs.add(key);
-        const exists = pathExists(p);
+        // Bedrock ships the default player skins and the invisible cape itself; the player client entity
+        // (and any pack that keeps the vanilla baseline) legitimately points at them without shipping a PNG.
+        const exists = pathExists(p) || /^textures\/entity\/(steve|alex|cape_invisible)$/i.test(p);
         if (!exists) missingRefs++;
         check(
           'texture',

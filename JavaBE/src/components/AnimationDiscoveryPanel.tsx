@@ -16,6 +16,7 @@ interface Props {
 
 export function AnimationDiscoveryPanel({ discovery, accent }: Props) {
   const [showDetails, setShowDetails] = useState(false);
+  const [activeTab, setActiveTab] = useState<'overview' | 'perspective' | 'skeletons' | 'references' | 'graph'>('overview');
   if (!discovery || discovery.uniqueClipIdsDiscovered === 0) return null;
 
   const totalFormats = discovery.formatsDetected.length;

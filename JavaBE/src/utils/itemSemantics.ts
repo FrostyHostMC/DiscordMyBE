@@ -149,6 +149,115 @@ function collectItemTags(entries: ExtractedZipEntry[]): Map<string, string[]> {
   return map;
 }
 
+
+// ── Declared item definition documents ──────────────────────────────────────────────────────────
+// Data-driven mods describe an item in a JSON document of its own (`items/<id>.json`, `item/<id>.json`):
+// a declared `type`, a `tier` that points at a tier document with durability and damage, 1.21 data
+// components such as `minecraft:food`. Only what the document itself declares is read; no id or name
+// is ever interpreted.
+interface ItemDefinitionEvidence {
+  role: ItemSemanticRole;
+  label: string;
+  shape: ItemSemanticShape;
+  capabilities: ItemCapability[];
+  detail: string;
+  damage?: number;
+  durability?: number;
+  slot?: RemakeItem['slot'];
+}
+
+const DEFINITION_EXCLUDED_DIRS = /\/(models?|tags?|recipes?|loot_tables?|loot|advancements?|predicates?|textures?|lang|atlases|blockstates|particles?|sounds?|font|equipment|armor_trims?|tool_tiers?|tiers?)\//;
+
+function lastTypeWord(type: unknown): string {
+  if (typeof type !== 'string') return '';
+  return (type.toLowerCase().split(/[:/]/).pop() ?? '').split('_').pop() ?? '';
+}
+
+function collectItemDefinitions(entries: ExtractedZipEntry[]): Map<string, Record<string, unknown>> {
+  const defs = new Map<string, Record<string, unknown>>();
+  for (const entry of entries) {
+    const path = entry.path.replace(/\\/g, '/').toLowerCase();
+    const m = /\/items?\/([^/]+)\.json$/.exec(path);
+    if (!m || DEFINITION_EXCLUDED_DIRS.test(path)) continue;
+    try {
+      const doc = JSON.parse(decoder.decode(entry.data));
+      if (doc && typeof doc === 'object' && !Array.isArray(doc)) defs.set(m[1], doc as Record<string, unknown>);
+    } catch {
+      // A malformed definition is skipped, never guessed at.
+    }
+  }
+  return defs;
+}
+
+function collectTierDocuments(entries: ExtractedZipEntry[]): Map<string, Record<string, unknown>> {
+  const tiers = new Map<string, Record<string, unknown>>();
+  for (const entry of entries) {
+    const path = entry.path.replace(/\\/g, '/').toLowerCase();
+    const m = /\/(?:tool_)?tiers?\/([^/]+)\.json$/.exec(path);
+    if (!m) continue;
+    try {
+      const doc = JSON.parse(decoder.decode(entry.data));
+      if (doc && typeof doc === 'object') tiers.set(m[1], doc as Record<string, unknown>);
+    } catch {
+      // skipped
+    }
+  }
+  return tiers;
+}
+
+function numberOf(value: unknown): number | undefined {
+  return typeof value === 'number' && Number.isFinite(value) ? value : undefined;
+}
+
+function evidenceFromDefinition(
+  doc: Record<string, unknown>,
+  tiers: Map<string, Record<string, unknown>>,
+): ItemDefinitionEvidence | null {
+  const word = lastTypeWord(doc.type);
+  const tierRef = typeof doc.tier === 'string' ? doc.tier.toLowerCase().split(':').pop() ?? '' : '';
+  const tier = tierRef ? tiers.get(tierRef) : undefined;
+  const stats: string[] = [];
+  const damage = numberOf(doc.base_damage) ?? numberOf(doc.attack_damage);
+  if (damage !== undefined) stats.push(`damage ${damage}`);
+  const uses = numberOf(tier?.uses) ?? numberOf(doc.max_damage) ?? numberOf(doc.durability);
+  if (uses !== undefined) stats.push(`durability ${uses}`);
+  const statText = stats.length ? ` (${stats.join(', ')})` : '';
+  const typeText = typeof doc.type === 'string' ? `declared type "${doc.type}"` : '';
+
+  const byType: Record<string, [ItemSemanticRole, string, ItemSemanticShape, ItemCapability[]]> = {
+    sword: ['weapon', 'Weapon (declared sword item type)', 'tool', ['melee-strike']],
+    axe: ['tool', 'Harvest tool (declared axe item type)', 'tool', ['harvest']],
+    pickaxe: ['tool', 'Harvest tool (declared pickaxe item type)', 'tool', ['harvest']],
+    shovel: ['tool', 'Harvest tool (declared shovel item type)', 'tool', ['harvest']],
+    hoe: ['tool', 'Harvest tool (declared hoe item type)', 'tool', ['harvest']],
+    shears: ['tool', 'Harvest tool (declared shears item type)', 'tool', ['harvest']],
+    bow: ['projectile-launcher', 'Projectile launcher (declared bow item type)', 'tool', ['projectile-launch']],
+    crossbow: ['projectile-launcher', 'Projectile launcher (declared crossbow item type)', 'tool', ['projectile-launch']],
+    armor: ['armor', 'Wearable (declared armor item type)', 'block', ['wearable']],
+    food: ['food', 'Consumable (declared food item type)', 'flat', ['consume']],
+  };
+  const hit = byType[word];
+  if (hit) return { role: hit[0], label: hit[1], shape: hit[2], capabilities: hit[3], detail: `data: ${typeText}${statText}`, damage, durability: uses };
+
+  const components = (doc.components && typeof doc.components === 'object' ? doc.components : doc) as Record<string, unknown>;
+  const has = (key: string) => components[`minecraft:${key}`] !== undefined || components[key] !== undefined;
+  if (has('food') || has('consumable')) {
+    return { role: 'food', label: 'Consumable (food data component)', shape: 'flat', capabilities: ['consume'], detail: 'data: food/consumable component declared' };
+  }
+  if (has('weapon')) {
+    return { role: 'weapon', label: 'Weapon (weapon data component)', shape: 'tool', capabilities: ['melee-strike'], detail: `data: weapon component declared${statText}`, damage, durability: uses };
+  }
+  if (has('tool')) {
+    return { role: 'tool', label: 'Harvest tool (tool data component)', shape: 'tool', capabilities: ['harvest'], detail: `data: tool component declared${statText}`, damage, durability: uses };
+  }
+  const equippable = components['minecraft:equippable'] ?? components['equippable'];
+  const slot = equippable && typeof equippable === 'object' ? String((equippable as Record<string, unknown>).slot ?? '').toLowerCase() : '';
+  if (['head', 'chest', 'legs', 'feet'].includes(slot)) {
+    return { role: 'armor', label: 'Wearable (equippable data component)', shape: 'block', capabilities: ['wearable'], detail: `data: equippable component, slot ${slot}`, durability: uses, slot: slot as RemakeItem['slot'] };
+  }
+  return null;
+}
+
 /**
  * Links an item id to the classes the mod actually shipped for it: first by the namespaced
  * identifier the class declares, then by class-name correspondence.
@@ -206,6 +315,8 @@ export function createItemSemanticContext(input: {
   const entries = input.entries ?? [];
   const entityNames = input.entities ?? [];
   const tagsById = collectItemTags(entries);
+  const definitionsById = collectItemDefinitions(entries);
+  const tierDocuments = collectTierDocuments(entries);
   const archivePaths = entries.map((entry) => entry.path.replace(/\\/g, '/').toLowerCase());
 
   return {
@@ -268,6 +379,18 @@ export function createItemSemanticContext(input: {
           if (!rule.pattern.test(tag)) continue;
           push(rule.role, rule.label, rule.shape, rule.capabilities, 'data-signature', WEIGHT_DATA,
             `data: item tag "#${tag}"`);
+        }
+      }
+
+      // 4b. The item's own declared definition document (type, tier, data components).
+      const definition = definitionsById.get(id.toLowerCase());
+      let declaredStats: { damage?: number; durability?: number } = {};
+      if (definition) {
+        const fromDefinition = evidenceFromDefinition(definition, tierDocuments);
+        if (fromDefinition) {
+          push(fromDefinition.role, fromDefinition.label, fromDefinition.shape, fromDefinition.capabilities,
+            'data-signature', WEIGHT_DATA, fromDefinition.detail, fromDefinition.slot);
+          declaredStats = { damage: fromDefinition.damage, durability: fromDefinition.durability };
         }
       }
 
@@ -336,6 +459,8 @@ export function createItemSemanticContext(input: {
         capabilities,
         cooldownTicks,
         slot: best.slot,
+        declaredDamage: best.source === 'data-signature' ? declaredStats.damage : undefined,
+        declaredDurability: best.source === 'data-signature' ? declaredStats.durability : undefined,
         entityLink: entityLink ?? undefined,
         projectileHint: projectileHintFor(`${lineage} ${code}`),
         uncertain: false,

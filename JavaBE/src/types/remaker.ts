@@ -197,6 +197,10 @@ export interface ItemClassification {
   /** Cooldown ticks the mod itself declares; 0 when it declares none. */
   cooldownTicks: number;
   slot?: RemakeItem['slot'];
+  /** Attack damage the item's own definition document declares (never inferred). */
+  declaredDamage?: number;
+  /** Durability the item's own definition or tier document declares (never inferred). */
+  declaredDurability?: number;
   /** Entity this item spawns, when the role is a spawn egg. */
   entityLink?: string;
   /** Bedrock projectile the source projectile maps to, when one could be recovered. */
