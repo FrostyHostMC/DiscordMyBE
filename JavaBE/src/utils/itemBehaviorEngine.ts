@@ -180,6 +180,18 @@ function profileFor(item: RemakeItem, classification: ItemClassification): ItemB
       break;
   }
 
+  const powerEvidence = classification.evidence.find((entry) => entry.detail.startsWith('data: item_powers'));
+  if (powerEvidence) {
+    return {
+      kind: 'crafting',
+      confidence,
+      cooldownTicks: 0,
+      behaviorComponent: 'minecraft:max_stack_size',
+      evidence,
+      note: `"${item.id}" is bound to a mod power (${powerEvidence.detail}). The item ships as a plain item; its power is reported by the power translation, and nothing was invented here.`,
+    };
+  }
+
   if (classification.uncertain) {
     return {
       kind: 'unresolved',
