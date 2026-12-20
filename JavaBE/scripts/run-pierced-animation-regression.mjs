@@ -92,7 +92,8 @@ try {
     assert.equal(afterDescription.materials.animated, 'player_animated');
     assert.equal(afterDescription.materials.spectator, 'player_spectator');
     assert.equal(afterDescription.scripts.scale, '0.9375');
-    assert.equal(afterDescription.should_update_effects_offscreen, '1.0');
+    assert.equal(afterDescription.scripts.should_update_effects_offscreen, '1.0');
+    assert.equal(afterDescription.should_update_effects_offscreen, undefined, 'the client rejects this field on the description');
     assert.ok(baselineGuard.baselineFieldsRestored >= 4);
     assert.equal(entityPass.mobs, 0);
     assert.equal(entityPass.renderControllersGenerated, 0);
@@ -423,8 +424,9 @@ try {
       Object.values(controller.states ?? {}).flatMap((state) => Array.isArray(state.animations) ? state.animations : []),
     ),
   }));
-  const baseControllerClips = controllerStateClips.find((entry) => !entry.file.includes('_overlay'))?.clips ?? [];
-  const overlayControllerClips = controllerStateClips.find((entry) => entry.file.includes('_overlay'))?.clips ?? [];
+  // Additive companions (`<clip>_additive`) ride in the same state as their main clip; count main clips.
+  const baseControllerClips = (controllerStateClips.find((entry) => !entry.file.includes('_overlay'))?.clips ?? []).filter((id) => !id.endsWith('_additive'));
+  const overlayControllerClips = (controllerStateClips.find((entry) => entry.file.includes('_overlay'))?.clips ?? []).filter((id) => !id.endsWith('_additive'));
   const invalidPlayerPositionQueries = Object.entries(result.resourcePackFiles)
     .filter(([file]) => /player\.entity\.json$/i.test(file))
     .filter(([, raw]) => typeof raw === 'string')
@@ -437,6 +439,7 @@ try {
   const triggers = result.playerTriggerReport;
   const playerPort = result.playerAnimationPort ?? null;
   const unresolvedTrigger = triggers?.triggers.find((trigger) => trigger.sourceClipId === 'animation.running');
+  const playerAnimations = (() => { try { return JSON.parse(result.resourcePackFiles['animations/player_ported.animation.json']).animations; } catch { return null; } })();
   const javaRunningTrigger = triggers?.triggers.find((trigger) => trigger.sourceClipId === 'running');
   const backwardWalkingTrigger = triggers?.triggers.find((trigger) => trigger.sourceClipId === 'walking_backwards');
   const walkingTrigger = triggers?.triggers.find((trigger) => trigger.sourceClipId === 'walking');
@@ -448,22 +451,29 @@ try {
     { id: 'player-controller-loop-and-held-pose-modes-remain-distinct', expected: true, actual: controllerStateRegression.loopingClipDoesNotUseOneShotCompletion && controllerStateRegression.loopingClipStaysActiveUntilTriggerClears && controllerStateRegression.heldPoseWaitsForConditionRelease, passed: controllerStateRegression.loopingClipDoesNotUseOneShotCompletion && controllerStateRegression.loopingClipStaysActiveUntilTriggerClears && controllerStateRegression.heldPoseWaitsForConditionRelease },
     { id: 'animation-sound-and-particle-event-locators-preserved', expected: true, actual: eventMetadataPreserved, passed: eventMetadataPreserved },
     { id: 'unsupported-animation-event-fields-reported-not-silently-dropped', expected: true, actual: eventLossReported, passed: eventLossReported },
-    { id: 'unrelated-java-api-hit-does-not-activate-a-clip', expected: 'unresolved', actual: unrelatedTrigger?.status ?? 'missing', passed: unrelatedTrigger?.status === 'unresolved' && !unrelatedTrigger.condition },
+    // An unrelated class's API hit must never count as source evidence. The clip may still receive
+    // the universal clip-identity inference, which is reported as approximated, not mapped.
+    { id: 'unrelated-java-api-hit-does-not-activate-a-clip', expected: 'not source-mapped (unresolved or universal inference only)', actual: `${unrelatedTrigger?.status ?? 'missing'} / ${unrelatedTrigger?.javaEvidence ?? ''}`, passed: Boolean(unrelatedTrigger) && unrelatedTrigger.status !== 'mapped' && !/Unrelated\.class/.test(unrelatedTrigger.javaEvidence ?? '') && (unrelatedTrigger.status === 'unresolved' || /universal state inference/.test(unrelatedTrigger.javaEvidence ?? '')) },
     { id: 'same-class-clip-registration-and-java-state-correlate', expected: 'mapped', actual: registeredTrigger?.status ?? 'missing', passed: registeredTrigger?.status === 'mapped' && Boolean(registeredTrigger.condition) },
     { id: 'source-fixture-has-nine-animation-definitions', expected: 9, actual: sourceClipIds.length, passed: sourceClipIds.length === 9 },
     { id: 'player-trigger-bridge-inspected-every-source-clip', expected: sourceClipIds.length, actual: triggers?.clipsInspected ?? 0, passed: Boolean(triggers && triggers.clipsInspected === sourceClipIds.length) },
     { id: 'all-java-loaded-clips-registered-on-player', expected: expectedPlayerClipIds.length, actual: wiring?.clipsRegistered ?? 0, passed: Boolean(wiring && wiring.clipsRegistered === expectedPlayerClipIds.length) },
     { id: 'verified-serious-player-animations-source-profile-recognized', expected: 'Serious Player Animations 1.1.1 (verified Java mod)', actual: triggers?.sourceProfile ?? 'missing', passed: triggers?.sourceProfile === 'Serious Player Animations 1.1.1 (verified Java mod)' },
-    { id: 'six-source-locomotion-clips-mapped-including-signed-backward-walking', expected: 6, actual: triggers?.mapped ?? -1, passed: triggers?.mapped === 6 && backwardWalkingTrigger?.status === 'mapped' && Boolean(backwardWalkingTrigger.condition?.includes('query.position_delta(0)') && backwardWalkingTrigger.condition?.includes('query.position_delta(2)') && backwardWalkingTrigger.condition?.includes('math.cos(query.body_y_rotation + 90.0)')) },
-    { id: 'signed-backward-walking-is-controller-driven-not-unconditional', expected: true, actual: Boolean(backwardWalkingTrigger && wiring?.controllerDrivenClips?.includes(backwardWalkingTrigger.clipId)), passed: Boolean(backwardWalkingTrigger && wiring?.controllerDrivenClips?.includes(backwardWalkingTrigger.clipId) && !wiring?.unconditionalClips?.includes(backwardWalkingTrigger.clipId)) },
-    { id: 'source-walking-and-running-use-the-java-0.23-horizontal-speed-threshold', expected: true, actual: Boolean(walkingTrigger?.condition && runningTrigger?.condition), passed: Boolean(walkingTrigger?.condition?.includes(' < 0.23') && walkingTrigger.condition.includes(' > 0.0') && runningTrigger?.condition?.includes(' > 0.23') && runningTrigger.condition.includes('query.is_sprinting')) },
+    { id: 'five-source-locomotion-clips-mapped-and-backward-walking-resolved-from-velocity', expected: '5 mapped + backward walking script-driven', actual: `${triggers?.mapped ?? -1} mapped / backward=${backwardWalkingTrigger?.status ?? 'missing'}`, passed: triggers?.mapped === 5 && backwardWalkingTrigger?.scriptDriven === true && backwardWalkingTrigger?.movementScript?.backward === true },
+    { id: 'backward-walking-is-driven-by-server-velocity-not-an-unconditional-state', expected: true, actual: Boolean(backwardWalkingTrigger && wiring?.scriptedClips?.includes(backwardWalkingTrigger.clipId)), passed: Boolean(backwardWalkingTrigger && wiring?.scriptedClips?.includes(backwardWalkingTrigger.clipId) && !wiring?.controllerDrivenClips?.includes(backwardWalkingTrigger.clipId) && /getVelocity\(\)/.test(result.playerWiringScript ?? result.behaviorPackScript ?? Object.values(result.behaviorPackFiles ?? {}).filter((v) => typeof v === 'string').join('\n') + (result.playerScriptCode ?? ''))) },
+    { id: 'source-walking-and-running-split-on-sprinting-with-player-safe-speed', expected: true, actual: `${walkingTrigger?.condition} | ${runningTrigger?.condition}`, passed: Boolean(walkingTrigger?.condition?.includes('!query.is_sprinting') && walkingTrigger.condition.includes('query.modified_move_speed') && runningTrigger?.condition?.includes('query.is_sprinting') && !runningTrigger.condition.includes('!query.is_sprinting')) },
     { id: 'two-shield-overlays-preserved-as-approximations', expected: 2, actual: triggers?.approximated ?? -1, passed: triggers?.approximated === 2 },
     { id: 'unused-animation.running-source-definition-remains-unbound', expected: 'source animation.running unresolved', actual: unresolvedTrigger?.status ?? 'missing', passed: sourceRunningDefinition && unresolvedTrigger?.status === 'unresolved' && Boolean(wiring?.unresolvedClips?.includes(unresolvedTrigger.clipId)) },
     { id: 'java-running-resource-key-activates-the-correct-source-clip', expected: 'source key running mapped and controller-driven', actual: javaRunningTrigger?.clipId ?? 'missing', passed: javaRunningTrigger?.status === 'mapped' && Boolean(wiring?.controllerDrivenClips?.includes(javaRunningTrigger.clipId)) },
-    { id: 'eight-safe-source-used-clips-have-activation-paths', expected: 8, actual: wiring?.clipsActivated ?? -1, passed: Boolean(wiring && wiring.clipsActivated === 8 && wiring.controllerDrivenClips?.length === 8) },
-    { id: 'player-animation-controller-uses-signed-position-delta-without-pre-animation-query', expected: true, actual: Boolean(backwardWalkingTrigger?.condition?.includes('query.position_delta(0)') && !assignments.some((line) => line.includes('query.position_delta'))), passed: Boolean(backwardWalkingTrigger?.condition?.includes('query.position_delta(0)') && !assignments.some((line) => line.includes('query.position_delta'))) },
-    { id: 'base-and-overlay-player-controllers-are-separated', expected: '2 controller files; six base clips and shield only in overlay', actual: `${controllerFiles.length} file(s), base=${baseControllerClips.length}, overlay=${overlayControllerClips.length}`, passed: controllerFiles.length === 2 && baseControllerClips.length === 6 && overlayControllerClips.length === 2 && overlayControllerClips.every((id) => id.includes('shield')) && !baseControllerClips.some((id) => id.includes('shield')) },
-    { id: 'source movement state variables are reconstructed in player scope', expected: sourceMovementVariables.join(', '), actual: sourceMovementVariables.filter((name) => assignments.some((line) => line.startsWith(`variable.${name} =`))).join(', '), passed: sourceMovementVariables.every((name) => assignments.some((line) => line.startsWith(`variable.${name} =`))) && ['spa_previous_body_yaw'].every((name) => initialize.some((line) => line.startsWith('variable.' + name + ' = 0.0'))) },
+    { id: 'eight-safe-source-used-clips-have-activation-paths', expected: '8 activated (7 controller + 1 velocity script)', actual: `${wiring?.clipsActivated ?? -1} / controller=${wiring?.controllerDrivenClips?.length ?? -1} / script=${wiring?.scriptedClips?.length ?? -1}`, passed: Boolean(wiring && wiring.clipsActivated === 8 && wiring.controllerDrivenClips?.length === 7 && wiring.scriptedClips?.length === 1) },
+    // Live Bedrock content log: "query.position_delta called without an entity specified" on minecraft:player.
+    { id: 'player-pack-never-uses-position-delta-or-movement-direction', expected: 0, actual: Object.entries(result.resourcePackFiles).filter(([p, v]) => typeof v === 'string' && /query\.(position_delta|movement_direction)/.test(v) && /player/i.test(p)).map(([p]) => p), passed: !Object.entries(result.resourcePackFiles).some(([p, v]) => typeof v === 'string' && /query\.(position_delta|movement_direction)/.test(v) && /player/i.test(p)) },
+    { id: 'base-and-overlay-player-controllers-are-separated', expected: '2 controller files; five base clips and shield only in overlay', actual: `${controllerFiles.length} file(s), base=${baseControllerClips.length}, overlay=${overlayControllerClips.length}`, passed: controllerFiles.length === 2 && baseControllerClips.length === 5 && overlayControllerClips.length === 2 && overlayControllerClips.every((id) => id.includes('shield')) && !baseControllerClips.some((id) => id.includes('shield')) },
+    // The body-yaw turn guard exists only when the source turn_left/turn_right clips ship; Pierced
+    // omits them, so idle covers turning in place and no turn variables are injected.
+    { id: 'turn-guard-variables-only-when-turn-clips-ship', expected: 'no spa turn variables and an idle condition without a turn guard', actual: `${assignments.filter((line) => /spa_/.test(line)).join('; ') || 'none'} | ${triggers?.triggers.find((t) => t.sourceClipId === 'idle_standing')?.condition}`, passed: !assignments.some((line) => /spa_(turn_delta|previous_body_yaw)/.test(line)) && !String(triggers?.triggers.find((t) => t.sourceClipId === 'idle_standing')?.condition).includes('spa_turn_delta') },
+    { id: 'java-speed-modifier-rates-drive-anim-time', expected: 'walking/running/sneak-walk clips carry anim_time_update from the Java SpeedModifier', actual: ['walking', 'running_2', 'walking_sneak'].map((n) => `${n}=${playerAnimations?.[`animation.player.player.${n}`]?.anim_time_update ? 'rate' : 'missing'}`).join(', '), passed: ['walking', 'running_2', 'walking_sneak'].every((n) => /query\.delta_time \* /.test(playerAnimations?.[`animation.player.player.${n}`]?.anim_time_update ?? '')) && /40\.909/.test(playerAnimations?.['animation.player.player.walking']?.anim_time_update ?? '') },
+    { id: 'head-follows-live-look-under-an-animated-torso', expected: 'idle_sneak head track is Molang solving torso^-1 * look', actual: JSON.stringify(playerAnimations?.['animation.player.player.idle_sneak_additive']?.bones?.head?.rotation)?.slice(0, 120), passed: JSON.stringify(playerAnimations?.['animation.player.player.idle_sneak_additive']?.bones?.head?.rotation ?? '').includes('query.target_x_rotation') },
     { id: 'all-nine-source-clip-definitions-emitted', expected: 'at least 9', actual: emittedClipIds.length, passed: emittedClipIds.length >= sourceClipIds.length },
     { id: 'no-duplicate-animation-identifiers', expected: 0, actual: duplicateDefinitions.length, passed: duplicateDefinitions.length === 0 },
     { id: 'vanilla-tcos0-variable-restored-from-source-baseline', expected: 'live Mojang movement expression', actual: tcos0 ?? 'missing', passed: Boolean(tcos0 && tcos0.includes('query.modified_distance_moved') && tcos0.includes('query.modified_move_speed')) },
@@ -590,12 +600,24 @@ try {
         if (!registeredPlayerClipIds.has(clipId)) continue;
         archivePlayerAnimationClips.set(clipId, clip);
         for (const boneName of Object.keys(clip?.bones ?? {})) archivePlayerClipBones.add(boneName);
-        archivePlayerClipOverrides.push({ clipId, override: clip?.override_previous_animation === true });
+        // Additive companions (`<clip>_additive`) hold position-only parts and torso compensation;
+        // they must NOT override, or vanilla head look and cape motion are reset every frame.
+        archivePlayerClipOverrides.push({
+          clipId,
+          companion: clipId.endsWith('_additive'),
+          rotationKeyed: Object.values(clip?.bones ?? {}).some((track) => track?.rotation !== undefined),
+          override: clip?.override_previous_animation === true,
+        });
       }
     }
     const unresolvedArchivePlayerBones = [...archivePlayerClipBones].filter((bone) => !archivePlayerBones.has(bone));
-    const idleStandingClip = archivePlayerAnimationClips.get('animation.player.player.idle_standing');
-    const walkingClip = archivePlayerAnimationClips.get('animation.player.player.walking');
+    const withCompanion = (clipId) => {
+      const main = archivePlayerAnimationClips.get(clipId);
+      const companion = archivePlayerAnimationClips.get(`${clipId}_additive`);
+      return main ? { ...main, bones: { ...(companion?.bones ?? {}), ...(main.bones ?? {}) } } : undefined;
+    };
+    const idleStandingClip = withCompanion('animation.player.player.idle_standing');
+    const walkingClip = withCompanion('animation.player.player.walking');
     const sourceRootSeparated = Boolean(
       idleStandingClip?.bones?.root?.position &&
       idleStandingClip?.bones?.body?.rotation &&
@@ -665,7 +687,7 @@ try {
       { id: 'full-converter-withholds-only-the-unreferenced-running-definition', expected: 1, actual: deliberatelyInactive, passed: deliberatelyInactive.length === 1 && deliberatelyInactive.some((id) => id.includes('running')) && !deliberatelyInactive.some((id) => id.includes('walking_backwards')) },
       { id: 'full-converter-player-variable-audit-is-clean', expected: 0, actual: unresolvedPlayerVariables.length, passed: unresolvedPlayerVariables.length === 0 },
       { id: 'full-converter-reconstructs-player-controller-variables-missing-on-older-runtime', expected: 0, actual: missingPlayerFallbackAssignments.length, passed: missingPlayerFallbackAssignments.length === 0 },
-      { id: 'full-converter-player-animations-reset-vanilla-bone-poses-before-playing', expected: 'all registered player clips override previous animation', actual: archivePlayerClipOverrides.filter((entry) => !entry.override).map((entry) => entry.clipId), passed: archivePlayerClipOverrides.length > 0 && archivePlayerClipOverrides.every((entry) => entry.override) },
+      { id: 'full-converter-player-animations-reset-vanilla-bone-poses-before-playing', expected: 'every rotation-keyed main player clip overrides; additive companions never override', actual: archivePlayerClipOverrides.filter((entry) => entry.companion ? entry.override : (entry.rotationKeyed && !entry.override)).map((entry) => entry.clipId), passed: archivePlayerClipOverrides.some((entry) => !entry.companion && entry.override) && archivePlayerClipOverrides.every((entry) => entry.companion ? !entry.override : (!entry.rotationKeyed || entry.override)) },
       { id: 'full-converter-keeps-serious-player-root-translation-separate-from-torso-pose', expected: 'root.position and body.rotation are separate; body.position is absent', actual: sourceRootSeparated, passed: sourceRootSeparated },
       { id: 'full-converter-player-baseline-and-first-person-contract-pass', expected: true, actual: playerDependencyClean, passed: playerDependencyClean },
       { id: 'full-converter-animation-integration-audit-passes', expected: true, actual: fullResult.animationIntegration?.passed ?? false, passed: fullResult.animationIntegration?.passed === true },

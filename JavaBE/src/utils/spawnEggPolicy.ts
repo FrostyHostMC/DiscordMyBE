@@ -1,5 +1,6 @@
 import type { ExtractedZipEntry } from '@/utils/zip';
 import { generateEggColors } from '@/utils/bedrockIds';
+import { walkClassMethods } from '@/utils/javaBytecodeWalk';
 
 /**
  * Spawn egg policy.
@@ -190,6 +191,44 @@ export function scanSpawnEggRegistrations(options: {
     const pool = readConstantPool(entry.data);
     if (!pool || !pool.utf8.some((value) => value.includes('SpawnEggItem'))) continue;
     scanned += 1;
+    // Real instruction walk first: a registry class holds many eggs, and each one is its own
+    // call (often inside a lambda) with its own entity reference and two colour operands.
+    const walked = walkClassMethods(entry.data);
+    if (walked) {
+      const registeredAs = new Map<string, string>();
+      for (const method of walked) {
+        let lastName = '';
+        for (const event of method.events) {
+          if (event.kind === 'str') lastName = event.value;
+          else if (event.kind === 'invoke' && event.target) registeredAs.set(event.target, lastName);
+        }
+      }
+      let walkedAny = false;
+      for (const method of walked) {
+        const events = method.events;
+        for (let index = 0; index < events.length; index += 1) {
+          const call = events[index];
+          if (call.kind !== 'invoke' || !/SpawnEgg/.test(`${call.owner}.${call.name}${call.desc}`)) continue;
+          // The call itself says it takes two ints (base, overlay); Minecraft ignores the alpha
+          // byte of a spawn egg colour, so -1 or 0xFFxxxxxx are plain RGB values.
+          if (!/II/.test(call.desc)) continue;
+          const ints: number[] = [];
+          for (let back = index - 1; back >= 0 && ints.length < 2 && index - back < 14; back -= 1) {
+            const event = events[back];
+            if (event.kind === 'int') ints.unshift(event.value & 0xffffff);
+          }
+          if (ints.length < 2) continue;
+          const fields = events.filter((event) => event.kind === 'field').map((event) => (event as { name: string }).name);
+          const identity = [registeredAs.get(method.name) ?? '', ...fields].join(' ');
+          const mobId = matchMob(identity, options.mobIds);
+          if (!mobId || found.has(mobId)) continue;
+          const toHex = (value: number) => `#${value.toString(16).padStart(6, '0').toUpperCase()}`;
+          found.set(mobId, { mobId, base: toHex(ints[0]), overlay: toHex(ints[1]), source: `${path} (${method.name} registration)` });
+          walkedAny = true;
+        }
+      }
+      if (walkedAny) continue;
+    }
     const colours = coloursFromConstants(pool.ints);
     if (!colours) continue;
     const identity = [path, ...pool.utf8].join(' ');

@@ -161,6 +161,42 @@ function clipsWithMotion(
   return usable;
 }
 
+
+/**
+ * Vanilla's base pose offsets both arms by the engine-provided `variable.short_arm_offset_*`
+ * (non-zero for slim skins). An overriding clip resets the arm bones, so re-apply that offset on
+ * the Y position of every overridden arm; classic skins evaluate it to 0.
+ */
+function withSlimArmOffsets(bones: Record<string, Record<string, unknown>>): Record<string, Record<string, unknown>> {
+  const out: Record<string, Record<string, unknown>> = { ...bones };
+  const addOffset = (value: unknown, variable: string): unknown => {
+    if (Array.isArray(value)) {
+      const [x = 0, y = 0, z = 0] = value.length === 1 ? [value[0], value[0], value[0]] : value;
+      return [x, `(${typeof y === 'number' ? Math.round(y * 100000) / 100000 : y}) + ${variable}`, z];
+    }
+    if (typeof value === 'number') return [value, `(${value}) + ${variable}`, value];
+    if (value && typeof value === 'object') {
+      const record = value as Record<string, unknown>;
+      if ('pre' in record || 'post' in record) {
+        return Object.fromEntries(Object.entries(record).map(([key, entry]) =>
+          [key, key === 'pre' || key === 'post' ? addOffset(entry, variable) : entry]));
+      }
+      if ('vector' in record) return { ...record, vector: addOffset(record.vector, variable) };
+      return Object.fromEntries(Object.entries(record).map(([key, entry]) => [key, addOffset(entry, variable)]));
+    }
+    return value;
+  };
+  for (const [bone, variable] of [['leftArm', 'variable.short_arm_offset_left'], ['rightArm', 'variable.short_arm_offset_right']] as const) {
+    const track = out[bone];
+    if (!track) continue;
+    out[bone] = {
+      ...track,
+      position: track.position === undefined ? [0, variable, 0] : addOffset(track.position, variable),
+    };
+  }
+  return out;
+}
+
 /**
  * This stage only receives owners already selected by the player-class/API/rig classifier.
  * A single confirmed hand bone is enough for isolated first-person tracks; unknown bones stay
@@ -173,8 +209,21 @@ function bridgePlayerRigClips(
   sourceClipIdsByOwner: Record<string, Record<string, string>> = {},
   seriousPlayerAnimationsSource = false,
   palPlayerAnimationSource = false,
+  /** Owners whose clips come from KosmX PlayerAnimator `assets/<ns>/player_animation/` GeckoLib files. */
+  playerAnimatorFormatOwners: ReadonlySet<string> = new Set(),
 ): {
   clips: Record<string, BedrockAnimationClip>;
+  /**
+   * Additive companion clips. A Java player-animation layer REPLACES the pose of the parts it
+   * rotates but leaves every other part (and every un-keyed axis such as head look) to vanilla.
+   * Bedrock animations add, and `override_previous_animation` resets every bone an animation
+   * names, so one clip cannot express both. Rotation-keyed parts live in the overriding main clip;
+   * position-only parts and torso-compensation tracks live in this companion, which the generated
+   * controller plays in the same state so both stay frame-locked.
+   */
+  companionClips: Record<string, BedrockAnimationClip>;
+  /** Main player clip id -> additive companion clip id. */
+  companionOf: Record<string, string>;
   clipIds: string[];
   /** Original source identifiers represented by the retargeted player clips. */
   sourceClipIds: string[];
@@ -194,15 +243,37 @@ function bridgePlayerRigClips(
 } {
   const merged: Record<string, BedrockAnimationClip> = {};
   const sourceClipIdByMergedClipId: Record<string, string> = {};
+  const ownerByMergedClipId: Record<string, string> = {};
   for (const [owner, ownerClips] of Object.entries(clipsByOwner)) {
     const usable = clipsWithMotion(ownerClips);
     Object.assign(merged, usable);
     for (const clipId of Object.keys(usable)) {
       sourceClipIdByMergedClipId[clipId] = sourceClipIdsByOwner[owner]?.[clipId] ?? clipId;
+      ownerByMergedClipId[clipId] = owner;
     }
   }
   if (Object.keys(merged).length === 0) {
-    return { clips: {}, clipIds: [], sourceClipIds: [], sourceClipIdByPlayerClipId: {}, sourceClipIdToPlayerClipId: {}, preRetargetClips: {}, expectedRetargetedClips: {}, sourceBoneToPlayerBone: {}, mappingCount: 0, unmappedBones: [], learnedAliases: 0 };
+    return { clips: {}, companionClips: {}, companionOf: {}, clipIds: [], sourceClipIds: [], sourceClipIdByPlayerClipId: {}, sourceClipIdToPlayerClipId: {}, preRetargetClips: {}, expectedRetargetedClips: {}, sourceBoneToPlayerBone: {}, mappingCount: 0, unmappedBones: [], learnedAliases: 0 };
+  }
+  if (palPlayerAnimationSource) {
+    const bendResult = applyPalTorsoBend(merged, log);
+    Object.assign(merged, bendResult.clips);
+    for (const warning of bendResult.warnings) log(`[PLAYER-BEND] ${warning}.`);
+  }
+  // PlayerAnimator's GeckoLib reader renames `torso` to the Java body part and treats `body` as
+  // the WHOLE player. That is a property of the file format, not of one mod: every pack under
+  // `assets/<ns>/player_animation/` follows it, with or without the mod jar alongside.
+  const playerAnimatorClipIds = Object.keys(merged).filter((clipId) =>
+    seriousPlayerAnimationsSource || playerAnimatorFormatOwners.has(ownerByMergedClipId[clipId] ?? ''),
+  );
+  if (palPlayerAnimationSource) {
+    const separated = adaptPlayerSourceBoneHierarchy(merged, 'player-animation-library', log);
+    Object.assign(merged, separated.clips);
+  } else if (playerAnimatorClipIds.length > 0) {
+    const subset = Object.fromEntries(playerAnimatorClipIds.map((clipId) => [clipId, merged[clipId]]));
+    const separated = adaptPlayerSourceBoneHierarchy(subset, 'serious-player-animations', log);
+    Object.assign(merged, separated.clips);
+    log(`[PLAYER-FORMAT] ${playerAnimatorClipIds.length} clip(s) use the PlayerAnimator player_animation contract: "body" is the whole-player transform (Bedrock root) and "torso" is the Java body part (Bedrock body).`);
   }
   if (palPlayerAnimationSource) {
     const bendResult = applyPalTorsoBend(merged, log);
@@ -229,7 +300,7 @@ function bridgePlayerRigClips(
   const fit = mapClipsToPlayerSkeleton(merged, 'player-animation-bridge', 1, sourceParents);
   if (!fit) {
     log('[ANIMATION-BRIDGE] No clip set in the mod has any bone track that resolves onto the player skeleton; nothing was force-mapped onto the player.');
-    return { clips: {}, clipIds: [], sourceClipIds: [], sourceClipIdByPlayerClipId: {}, mappingCount: 0, unmappedBones: [], learnedAliases: 0 };
+    return { clips: {}, companionClips: {}, companionOf: {}, clipIds: [], sourceClipIds: [], sourceClipIdByPlayerClipId: {}, sourceClipIdToPlayerClipId: {}, preRetargetClips: {}, expectedRetargetedClips: {}, sourceBoneToPlayerBone: {}, mappingCount: 0, unmappedBones: [], learnedAliases: 0 };
   }
   const auditExact = fit.rigAudit.filter((bone) => bone.status === 'exact').length;
   const auditVariant = fit.rigAudit.filter((bone) => bone.status === 'variant-compatible').length;
@@ -246,12 +317,14 @@ function bridgePlayerRigClips(
   if (hierarchy.transformed > 0) log(`[PLAYER-HIERARCHY] Parent-relative transforms recalculated for ${hierarchy.transformed} clip(s) across the Bedrock root → waist → body → limb hierarchy.`);
   for (const warning of hierarchy.warnings.slice(0, 8)) log(`[PLAYER-HIERARCHY] ${warning}`);
   const renamed: Record<string, BedrockAnimationClip> = {};
+  const companionClips: Record<string, BedrockAnimationClip> = {};
+  const companionOf: Record<string, string> = {};
   const sourceClipIds: string[] = [];
   const sourceClipIdByPlayerClipId: Record<string, string> = {};
   const sourceClipIdToPlayerClipId: Record<string, string> = {};
   const sourceBoneToPlayerBone = Object.fromEntries(fit.mappings.map((mapping) => [mapping.source, mapping.bone]));
-  if (seriousPlayerAnimationsSource) sourceBoneToPlayerBone.body = 'root';
   if (palPlayerAnimationSource) sourceBoneToPlayerBone.body = 'waist';
+  else if (playerAnimatorClipIds.length > 0) sourceBoneToPlayerBone.body = 'root';
   // The bridge receives only owners already classified as player-owned. A source clip can
   // nevertheless appear in more than one owner bucket (for example, once from the GeckoLib
   // importer and once from universal discovery). Map each source identifier exactly once and
@@ -267,10 +340,27 @@ function bridgePlayerRigClips(
       id = `animation.player.${ownerSlug}.${tail}_${index}`;
       index += 1;
     }
-    // Player clips run after the vanilla root controller. Reset every animated bone to its
-    // bind pose before applying this source pose; otherwise vanilla locomotion + Java pose
-    // rotations/positions compound and visibly twist or separate the player's limbs.
-    renamed[id] = { ...mapped, override_previous_animation: true };
+    // Java player-animation layers replace the pose of the parts whose ROTATION they key and
+    // leave everything else (position-only parts such as a head bob, un-keyed head look, cape
+    // physics) to vanilla. Bedrock adds animations, and override_previous_animation resets every
+    // bone an animation names. So rotation-keyed bones go into an overriding main clip (vanilla
+    // locomotion no longer stacks on the ported pose) and the rest go into an additive companion.
+    const sourceBones = (fit.clips[clipId]?.bones ?? {}) as Record<string, Record<string, unknown>>;
+    const overrideBones = Object.keys(mapped.bones).filter((bone) => sourceBones[bone]?.rotation !== undefined);
+    const additiveBones = Object.keys(mapped.bones).filter((bone) => !overrideBones.includes(bone));
+    if (overrideBones.length > 0 && additiveBones.length > 0) {
+      const pick = (names: string[]) => Object.fromEntries(names.map((name) => [name, mapped.bones![name]]));
+      const companionId = `${id}_additive`;
+      renamed[id] = { ...mapped, bones: withSlimArmOffsets(pick(overrideBones)), override_previous_animation: true };
+      const { override_previous_animation: _ignored, ...additiveBase } = mapped as BedrockAnimationClip & { override_previous_animation?: boolean };
+      companionClips[companionId] = { ...additiveBase, bones: pick(additiveBones) };
+      companionOf[id] = companionId;
+    } else if (overrideBones.length > 0) {
+      renamed[id] = { ...mapped, bones: withSlimArmOffsets(mapped.bones as Record<string, Record<string, unknown>>), override_previous_animation: true };
+    } else {
+      const { override_previous_animation: _ignored, ...additive } = mapped as BedrockAnimationClip & { override_previous_animation?: boolean };
+      renamed[id] = additive;
+    }
     sourceClipIds.push(clipId);
     sourceClipIdByPlayerClipId[id] = sourceClipIdByMergedClipId[clipId] ?? clipId;
     sourceClipIdToPlayerClipId[clipId] = id;
@@ -318,8 +408,13 @@ function bridgePlayerRigClips(
   log(
     '[ANIMATION-BRIDGE] Mapping is structural (bone identity, keyframe timing, interpolation). Live in-game playback on the player model is unverified until tested.',
   );
+  if (Object.keys(companionOf).length > 0) {
+    log(`[PLAYER-OVERRIDE] ${Object.keys(companionOf).length} clip(s) split into an overriding pose (rotation-keyed parts replace vanilla, like the Java layer) and a frame-locked additive companion (position-only parts and torso compensation keep vanilla head look and cape motion).`);
+  }
   return {
     clips: renamed,
+    companionClips,
+    companionOf,
     clipIds: Object.keys(renamed),
     sourceClipIds,
     sourceClipIdByPlayerClipId,
@@ -592,6 +687,12 @@ export function portMobAndPlayerAnimations(
       /SeriousPlayerAnimationsMixin/i.test(`${decision.owner} ${decision.reason}`),
     ),
     hasPalPlayerAnimationProfile(archiveEntries),
+    new Set(
+      Object.keys(rigClassification.playerClipsByOwner ?? {}).filter((owner) => {
+        const paths = (ownerSourcePaths[owner] ?? []).map((path) => path.replace(/\\/g, '/').toLowerCase());
+        return paths.length > 0 && paths.every((path) => /(^|\/)player_animation\//.test(path));
+      }),
+    ),
   );
   if (playerRigBridge.clipIds.length === 0) {
     log(
@@ -611,7 +712,7 @@ export function portMobAndPlayerAnimations(
   }
   if (playerRigBridge.clipIds.length > 0) {
     resourcePackFiles['animations/player_ported.animation.json'] = JSON.stringify(
-      { format_version: '1.8.0', animations: playerRigBridge.clips },
+      { format_version: '1.8.0', animations: { ...playerRigBridge.clips, ...playerRigBridge.companionClips } },
       null,
       2,
     );
@@ -644,6 +745,28 @@ export function portMobAndPlayerAnimations(
       onLog: log,
     });
     playerTriggers = triggerReport;
+    // Java playback speed (PlayerAnimator SpeedModifier). Without it a clip authored for a scaled
+    // playback rate (SPA's 6.7 s walk cycle plays ~9x faster in Java) runs in slow motion.
+    let playbackRatesApplied = 0;
+    for (const trigger of triggerReport.triggers) {
+      const rate = trigger.playbackRate?.trim();
+      if (!rate || rate === '1' || rate === '1.0') continue;
+      const timeUpdate = `query.anim_time + query.delta_time * ${rate}`;
+      const targets = [playerRigBridge.clips[trigger.clipId], playerRigBridge.companionClips[playerRigBridge.companionOf[trigger.clipId] ?? '']];
+      for (const clip of targets) {
+        if (!clip) continue;
+        (clip as Record<string, unknown>).anim_time_update = timeUpdate;
+      }
+      playbackRatesApplied += 1;
+    }
+    if (playbackRatesApplied > 0) {
+      resourcePackFiles['animations/player_ported.animation.json'] = JSON.stringify(
+        { format_version: '1.8.0', animations: { ...playerRigBridge.clips, ...playerRigBridge.companionClips } },
+        null,
+        2,
+      );
+      log(`[PLAYER-ANIMATION] ${playbackRatesApplied} clip(s) play at their Java SpeedModifier rate via anim_time_update.`);
+    }
     // Activation mechanism. Registering a clip is not activating it: several ported clips whose
     // conditions all evaluate true at once average into one pose over the vanilla locomotion, which
     // reads in game as "the mod is installed but the player still moves like vanilla". Base clips
@@ -654,10 +777,41 @@ export function portMobAndPlayerAnimations(
       modId,
       clips: playerRigBridge.clips,
       triggers: triggerReport.triggers,
+      companions: playerRigBridge.companionOf,
       onLog: log,
     });
     for (const [controllerPath, controllerJson] of Object.entries(playerControllers.files)) {
       resourcePackFiles[controllerPath] = controllerJson;
+    }
+    // A clip no controller state can reach still plays — on demand, like a Java emote keybind.
+    for (const clipId of playerControllers.unreachableClips ?? []) {
+      const trigger = triggerReport.triggers.find((entry) => entry.clipId === clipId);
+      if (!trigger) continue;
+      trigger.status = 'script-driven';
+      trigger.scriptDriven = true;
+      trigger.concept = 'emote';
+      trigger.note = `${trigger.note} Shares its condition with a looping clip, so no state can reach it; playable on demand with /scriptevent javabe:emote ${trigger.shortName.replace(/^ported_/, '')}.`;
+      log(`[ANIM:CONTROLLER] ${clipId} shares a looping clip's condition; moved to on-demand playback instead of an unreachable state.`);
+    }
+    // Additive companions only play inside a controller state. A clip started any other way
+    // (behaviour script) carries its whole pose in one animation.
+    let companionsMerged = 0;
+    for (const [mainId, companionId] of Object.entries(playerRigBridge.companionOf)) {
+      if (playerControllers.controllerDrivenClips.includes(mainId)) continue;
+      const main = playerRigBridge.clips[mainId];
+      const companion = playerRigBridge.companionClips[companionId];
+      if (main && companion) main.bones = { ...(companion.bones ?? {}), ...(main.bones ?? {}) };
+      delete playerRigBridge.companionClips[companionId];
+      delete playerRigBridge.companionOf[mainId];
+      companionsMerged += 1;
+    }
+    if (companionsMerged > 0) {
+      resourcePackFiles['animations/player_ported.animation.json'] = JSON.stringify(
+        { format_version: '1.8.0', animations: { ...playerRigBridge.clips, ...playerRigBridge.companionClips } },
+        null,
+        2,
+      );
+      log(`[PLAYER-OVERRIDE] ${companionsMerged} script-started clip(s) carry their additive parts in the main clip (playAnimation starts one animation).`);
     }
     for (const controllerId of playerControllers.controllerIds) {
       if (!playerControllerIds.includes(controllerId)) playerControllerIds.push(controllerId);
@@ -681,6 +835,7 @@ export function portMobAndPlayerAnimations(
       triggers: triggerReport.triggers,
       controllerIds: playerControllerIds,
       controllerDrivenClipIds,
+      companionClipIds: Object.values(playerRigBridge.companionOf),
       templateClipIds: playerAnimationsPorted,
       geometryIdentifier: playerPort.geometryIdentifier ?? undefined,
       slimGeometryIdentifier: playerPort.slimGeometryIdentifier ?? undefined,
@@ -868,7 +1023,7 @@ export function portMobAndPlayerAnimations(
   const playerAnimationLoopOverridesApplied = loopAliasResult.aliasesCreated;
   if (playerAnimationLoopOverridesApplied > 0) {
     const playerAnimationFile = JSON.stringify(
-      { format_version: '1.8.0', animations: playerRigBridge.clips },
+      { format_version: '1.8.0', animations: { ...playerRigBridge.clips, ...playerRigBridge.companionClips } },
       null,
       2,
     );
@@ -937,6 +1092,7 @@ export function portMobAndPlayerAnimations(
       triggers: playerTriggers?.triggers ?? [],
       controllerIds: playerControllerIds,
       controllerDrivenClipIds,
+      companionClipIds: Object.values(playerRigBridge.companionOf),
       templateClipIds: playerAnimationsPorted,
       geometryIdentifier: playerAnimationPort?.injectedGeometryIdentifier ?? undefined,
       modId,

@@ -3,6 +3,7 @@ import type { BedrockAnimationClip } from '@/utils/animationTranslator';
 import type { JvmClassIR, JvmInstruction } from '@/utils/jvmBytecodeIR';
 import { identityTokens } from '@/utils/geckolibImporter';
 import { safeFileId } from '@/utils/bedrockIds';
+import { inferClipStates, parseClipFacets } from '@/utils/animationStateInference';
 
 /**
  * Java trigger → Bedrock condition bridge for player animation mods.
@@ -50,7 +51,26 @@ export interface PlayerClipTrigger {
   runtimeTrigger?: string;
   /** Exact Bedrock after-event inferred from the Java call-site method, when unambiguous. */
   runtimeEvent?: PlayerRuntimeEvent;
+  /**
+   * Movement-direction state resolved by the behaviour script (server velocity vs view direction),
+   * because no client query exposes movement direction on minecraft:player.
+   */
+  movementScript?: { backward: true; sneaking?: boolean; inWater?: boolean };
+  /**
+   * Java playback-speed multiplier (PlayerAnimator SpeedModifier) as a Molang expression. The
+   * clip advances `query.delta_time * playbackRate` per frame via `anim_time_update`.
+   */
+  playbackRate?: string;
 }
+
+/**
+ * Java per-tick horizontal speed (blocks/tick) reconstructed from player-safe client queries.
+ * Vanilla Bedrock's player leg swing reads `query.modified_distance_moved * 38.17` and
+ * `query.modified_move_speed * 80`, the exact constants of Java's limbSwing/limbSwingAmount
+ * (0.6662 rad, 1.4 rad), so modified_move_speed is Java's walkAnimation.speed: min(4 x blocks/tick, 1).
+ * Sprinting saturates that value at 1, so the sprint ground speed (0.2806 blocks/tick) is used then.
+ */
+export const JAVA_BLOCKS_PER_TICK_MOLANG = '(query.modified_move_speed * (query.is_sprinting ? 0.2806 : 0.25))';
 
 export interface PlayerTriggerReport {
   clipsInspected: number;
@@ -363,21 +383,26 @@ function seriousPlayerAnimationTrigger(
   clipId: string,
   shortName: string,
   sourceClipId: string,
+  hasTurnClips = false,
 ): PlayerClipTrigger | null {
   const sourceLower = sourceClipId.toLowerCase();
   const tail = sourceLower.split(/[.:/]+/).pop() ?? sourceLower;
   const evidence = 'McVader34/Serious-Player-Animations 1.1.1 upstream source (JAR metadata version 1.1.0): SeriousPlayerAnimationsMixin.reloadAnimationVariables() and animate()';
-  // The upstream Java code measures per-tick horizontal displacement from lastPos, not
-  // the player's walk-speed attribute. query.position_delta is valid in player animation/
-  // controller expressions (but not in the player entity pre_animation script that produced the
-  // earlier content error).
-  const deltaX = 'query.position_delta(0)';
-  const deltaZ = 'query.position_delta(2)';
-  const move = `math.sqrt(${deltaX} * ${deltaX} + ${deltaZ} * ${deltaZ})`;
-  // Match the Java look vector: (cos(bodyYaw + 90), sin(bodyYaw + 90)). Molang trig is degrees.
-  const movingBackwards = `((${deltaX} * math.cos(query.body_y_rotation + 90.0)) + (${deltaZ} * math.sin(query.body_y_rotation + 90.0)) < 0.0)`;
+  // The upstream Java code measures per-tick horizontal displacement from lastPos. On Bedrock,
+  // query.position_delta is NOT available to minecraft:player in resource-pack controllers (live
+  // content log: "query.position_delta called without an entity specified"), so every state built
+  // on it never fired. Movement magnitude uses the player-safe limb-swing speed that vanilla's own
+  // player animations read; SPA's 0.23 blocks/tick split between walk and run coincides with
+  // sprinting, which the engine reports directly. Movement DIRECTION (backwards walking) has no
+  // client query on the player, so those clips are started by the behaviour-pack script, which
+  // reads the server-side velocity and view direction.
+  const still = 'query.modified_move_speed <= 0.05';
+  const moving = 'query.modified_move_speed > 0.05';
   const notSneaking = '!query.is_sneaking';
-  const shieldHeld = "(query.is_item_name_any('slot.weapon.mainhand', 'minecraft:shield') || query.is_item_name_any('slot.weapon.offhand', 'minecraft:shield'))";
+  // Playback speeds from SeriousPlayerAnimationsMixin.animate(): SpeedModifier.speed per state.
+  const ms = JAVA_BLOCKS_PER_TICK_MOLANG;
+  const proportional = (factor: number, floor: number) => `((${factor} * ${ms}) > 1.0 ? (${factor} * ${ms}) : ${floor})`;
+  const shieldHeld = "(query.is_item_name_any('slot.weapon.mainhand', 0, 'minecraft:shield') || query.is_item_name_any('slot.weapon.offhand', 0, 'minecraft:shield'))";
   const base = {
     clipId,
     sourceClipId,
@@ -400,39 +425,50 @@ function seriousPlayerAnimationTrigger(
       return {
         ...base,
         concept: 'idle',
-        condition: move + ' == 0.0 && ' + notSneaking + ' && variable.spa_turn_delta == 0.0',
+        // Java switches to turn_left/turn_right while the body yaw changes. Those clips are not in
+        // every pack; when they are absent, excluding turning would drop to vanilla on every tiny
+        // body-yaw change and flicker, so idle keeps playing (the nearest shipped source state).
+        condition: still + ' && ' + notSneaking + (hasTurnClips ? ' && math.abs(variable.spa_turn_delta) < 0.01' : ''),
+        playbackRate: '1.0',
         status: 'mapped',
-        note: 'Exact source state: zero horizontal movement, not sneaking, and no body-yaw delta.',
+        note: hasTurnClips
+          ? 'Source state: no horizontal movement, not sneaking, and no body-yaw delta.'
+          : 'Source state: no horizontal movement and not sneaking. The source turn_left/turn_right clips are not shipped, so idle also covers turning in place instead of flickering to vanilla.',
       };
     case 'walking':
       return {
         ...base,
         concept: 'moving',
-        condition: move + ' > 0.0 && ' + move + ' < 0.23 && !' + movingBackwards + ' && !query.is_sprinting && ' + notSneaking,
+        condition: moving + ' && !query.is_sprinting && ' + notSneaking,
+        playbackRate: proportional(40.90909090909091, 2.0),
         status: 'mapped',
-        note: 'Exact source state: horizontal speed below 0.23 blocks/tick, moving forward, and not sneaking.',
+        note: 'Source state: moving below sprint speed and not sneaking; the backwards variant is layered over it by the behaviour script when the velocity points behind the view direction.',
       };
     case 'walking_backwards':
       return {
         ...base,
-        concept: 'moving',
-        condition: movingBackwards + ' && ' + notSneaking,
-        status: 'mapped',
-        note: 'Exact source state reconstructed in the player animation-controller context: the horizontal position delta dotted with the body-yaw look vector is negative, and the player is not sneaking. query.position_delta is intentionally kept out of player pre_animation.',
+        concept: 'moving-backward',
+        status: 'script-driven',
+        scriptDriven: true,
+        movementScript: { backward: true, sneaking: false },
+        playbackRate: proportional(18.181818181818183, 2.0),
+        note: 'Source state: horizontal velocity behind the look vector, not sneaking. No client query exposes movement direction on the player, so the behaviour script detects it from velocity and view direction and plays this clip.',
       };
     case 'running':
       return {
         ...base,
         concept: 'sprinting',
-        condition: move + ' > 0.23 && query.is_sprinting && !' + movingBackwards + ' && ' + notSneaking,
+        condition: moving + ' && query.is_sprinting && ' + notSneaking,
+        playbackRate: proportional(10.714285714285714, 1.0),
         status: 'mapped',
-        note: 'Exact source state: speed above 0.23 blocks/tick, sprinting, moving forward, and not sneaking.',
+        note: 'Source state: sprinting (the source 0.23 blocks/tick threshold sits between walk and sprint speed) and not sneaking.',
       };
     case 'idle_sneak':
       return {
         ...base,
         concept: 'sneaking',
-        condition: 'query.is_sneaking && ' + move + ' == 0.0 && !' + movingBackwards,
+        condition: 'query.is_sneaking && ' + still,
+        playbackRate: '1.0',
         status: 'mapped',
         note: 'Exact source state: sneaking with no horizontal movement.',
       };
@@ -440,17 +476,20 @@ function seriousPlayerAnimationTrigger(
       return {
         ...base,
         concept: 'sneaking',
-        condition: 'query.is_sneaking && ' + move + ' > 0.0 && !' + movingBackwards,
+        condition: 'query.is_sneaking && ' + moving,
+        playbackRate: proportional(33.333333333333336, 1.0),
         status: 'mapped',
         note: 'Exact source state: sneaking while moving forward.',
       };
     case 'walking_sneak_backwards':
       return {
         ...base,
-        concept: 'sneaking',
-        condition: 'query.is_sneaking && ' + move + ' > 0.0 && ' + movingBackwards,
-        status: 'mapped',
-        note: 'Exact source state: sneaking while the signed horizontal movement vector points behind the body-yaw look vector.',
+        concept: 'moving-backward',
+        status: 'script-driven',
+        scriptDriven: true,
+        movementScript: { backward: true, sneaking: true },
+        playbackRate: proportional(33.333333333333336, 1.0),
+        note: 'Source state: sneaking while the horizontal velocity points behind the look vector; detected by the behaviour script (no client direction query exists on the player).',
       };
     case 'shield':
       return {
@@ -489,6 +528,8 @@ export function translatePlayerTriggers(options: {
   onLog?: (line: string) => void;
   /** Instruction-level evidence retained by the Java decompiler for this archive. */
   bytecodeClasses?: JvmClassIR[];
+  /** Fall back to universal clip-identity inference for clips with no recoverable condition (default true). */
+  inferUnresolved?: boolean;
 }): PlayerTriggerReport {
   const log = (line: string) => options.onLog?.(line);
   const archiveEntries = options.archiveEntries ?? [];
@@ -501,6 +542,10 @@ export function translatePlayerTriggers(options: {
     options.sourceClipIdsByClipId,
   );
   const seriousPlayerAdapter = seriousPlayerProfile || seriousPlayerResourcePackProfile;
+  const seriousPlayerTurnClips = Object.keys(options.clips).some((clipId) => {
+    const source = (options.sourceClipIdsByClipId?.[clipId] ?? clipId).toLowerCase();
+    return /(^|[.:/_])turn_(left|right)$/.test(source);
+  });
   const palPlayerProfile = hasPalPlayerAnimationProfile(archiveEntries);
   const palPlayerNamespace = hasPalPlayerAnimationNamespace(archiveEntries);
   const usedShortNames = new Set<string>();
@@ -527,7 +572,7 @@ export function translatePlayerTriggers(options: {
     const perspective = perspectiveOf(clipId, clip);
 
     if (seriousPlayerAdapter) {
-      const sourceTrigger = seriousPlayerAnimationTrigger(clipId, shortName, sourceClipId);
+      const sourceTrigger = seriousPlayerAnimationTrigger(clipId, shortName, sourceClipId, seriousPlayerTurnClips);
       if (sourceTrigger) {
         triggers.push(sourceTrigger);
         continue;
@@ -655,8 +700,106 @@ export function translatePlayerTriggers(options: {
     }
   }
 
-  // No trigger is inferred from a clip name, duration, loop flag, or bone layout.
-  // If source code/data does not establish the activation condition, keep it unresolved.
+  // Universal fallback. When neither archive bytecode nor a verified source profile recovers a
+  // clip's activation condition, the clip identity is decomposed into engine-level state facets
+  // (motion, direction, posture, airborne, action, held item) and a condition is composed from
+  // player-context queries, made mutually exclusive against the sibling clips the archive ships.
+  // Results are 'approximated', never 'mapped', and emote/cinematic clips stay unresolved.
+  if (options.inferUnresolved !== false) {
+    // A trigger from the generic Java-concept table only proves that SOME class reads that engine
+    // state (e.g. "is moving"); every clip correlated with the concept receives the same coarse
+    // condition, so crawl/minecart/horse/swim idles would all start while standing on the ground.
+    // When the clip identity is more specific, the composed condition replaces the coarse one.
+    const coarseConcept = (trigger: PlayerClipTrigger) => {
+      if (trigger.status !== 'mapped' || trigger.runtimeTrigger || trigger.scriptDriven) return false;
+      if (!CONCEPTS.some((rule) => rule.molang && rule.molang === trigger.condition)) return false;
+      // Keep a genuine same-class Java correlation unless the clip names a state the coarse
+      // concept ignores, or several clips collide on the same coarse condition.
+      const facets = parseClipFacets(trigger.sourceClipId ?? trigger.clipId);
+      const namesMore = Boolean(facets && (facets.postures.size > 0 || facets.air || facets.action || facets.item || facets.vehicle));
+      const collides = triggers.some((other) => other !== trigger && other.condition === trigger.condition);
+      return namesMore || collides;
+    };
+    const inferable = triggers.filter((trigger) =>
+      (trigger.status === 'unresolved' || coarseConcept(trigger)) && !trigger.runtimeTrigger && !trigger.deliberatelyInactive &&
+      trigger.concept !== 'unreferenced-source-definition' &&
+      !/no runtime start path|not loaded by|not referenced by/i.test(trigger.note ?? ''),
+    );
+    if (inferable.length > 0) {
+      const siblingNames = triggers
+        .filter((trigger) => !inferable.includes(trigger) && trigger.condition)
+        .map((trigger) => trigger.sourceClipId ?? trigger.clipId);
+      const { inferred, variants } = inferClipStates(
+        inferable.map((trigger) => ({
+          clipId: trigger.clipId,
+          name: trigger.sourceClipId ?? trigger.clipId,
+          bones: Object.keys(options.clips[trigger.clipId]?.bones ?? {}),
+        })),
+        'player',
+        siblingNames,
+      );
+      for (const trigger of inferable) {
+        const state = inferred.get(trigger.clipId);
+        if (!state) {
+          // A coarse-concept clip that inference cannot refine keeps its Java-backed condition only
+          // if no sibling already owns that exact condition; otherwise it would never be reachable.
+          if (coarseConcept(trigger)) {
+            // The identity names a posture the coarse concept ignores (climbing, creative flight):
+            // the coarse condition would start it in the wrong state, so it plays on demand instead.
+            const facets = parseClipFacets(trigger.sourceClipId ?? trigger.clipId);
+            if (facets && (facets.postures.size > 0 || facets.air || facets.action)) { trigger.status = 'unresolved'; trigger.condition = undefined; continue; }
+            const owner = triggers.find((other) => other !== trigger && other.condition === trigger.condition && !inferable.includes(other));
+            if (owner) { trigger.status = 'unresolved'; trigger.condition = undefined; }
+          }
+          continue;
+        }
+        if (trigger.status === 'mapped') state.note = `${state.note} Java evidence (${trigger.javaEvidence}) proves only the coarse "${trigger.concept}" state.`;
+        if (state.movementScript) {
+          trigger.concept = state.concept;
+          trigger.condition = undefined;
+          trigger.status = 'script-driven';
+          trigger.scriptDriven = true;
+          trigger.movementScript = state.movementScript;
+          trigger.javaEvidence = `clip identity "${trigger.sourceClipId ?? trigger.clipId}" (universal state inference; direction resolved by the behaviour script)`;
+          trigger.note = state.note;
+          continue;
+        }
+        trigger.concept = state.concept;
+        trigger.condition = state.condition;
+        trigger.status = 'approximated';
+        trigger.layer = state.layer;
+        trigger.sourcePriority = trigger.sourcePriority ?? state.priority;
+        trigger.javaEvidence = `clip identity "${trigger.sourceClipId ?? trigger.clipId}" (universal state inference; no Java condition recoverable)`;
+        trigger.note = state.note;
+      }
+      for (const variant of variants) {
+        const trigger = triggers.find((entry) => entry.clipId === variant.clipId);
+        if (trigger && coarseConcept(trigger)) { trigger.status = 'unresolved'; trigger.condition = undefined; }
+        if (trigger && trigger.status === 'unresolved') {
+          trigger.note = `Same inferred state as ${variant.canonical} (${variant.signature}); kept registered but not auto-started so the two never fight over the rig.`;
+        }
+      }
+      // Whatever still has no state (emotes, dances, cinematic poses, same-state variants) is what
+      // Java starts from a keybind or command. Bedrock's equivalent is a command, so those clips are
+      // playable on demand through the behaviour pack instead of shipping as dead JSON.
+      let onDemand = 0;
+      for (const trigger of inferable) {
+        if (trigger.status !== 'unresolved') continue;
+        trigger.status = 'script-driven';
+        trigger.scriptDriven = true;
+        trigger.concept = 'emote';
+        trigger.note = `${trigger.note ? trigger.note + ' ' : ''}No automatic state applies, so it plays on demand like a Java emote keybind: /scriptevent javabe:emote ${trigger.shortName.replace(/^ported_/, '')} (stops when the player moves).`;
+        onDemand += 1;
+      }
+      if (onDemand > 0) log(`[TRIGGER-INFER] ${onDemand} player clip(s) have no automatic state (emote/cinematic/variant) and are playable on demand with /scriptevent javabe:emote <name>.`);
+      if (inferred.size > 0) {
+        log(`[TRIGGER-INFER] ${inferred.size} player clip(s) without a recoverable Java condition received an inferred state condition; ${variants.length} same-state variant(s) withheld.`);
+        for (const state of [...inferred.values()].slice(0, 12)) {
+          log(`[TRIGGER-INFER] ${state.clipId} — ${state.layer} layer, ${state.facets.join('+')}: ${state.condition}`);
+        }
+      }
+    }
+  }
 
   const report: PlayerTriggerReport = {
     clipsInspected: triggers.length,

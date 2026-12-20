@@ -80,6 +80,12 @@ export const ENTITY_QUERIES = new Set([
  */
 export const MOB_ONLY_QUERIES = new Set([
   'has_target', 'target_distance', 'is_angry', 'anger_level', 'target_x_rotation', 'target_y_rotation',
+  // Verified in a live Bedrock content log: on minecraft:player these log
+  // "query.position_delta called without an entity specified" from resource-pack controllers,
+  // so every state gated on them silently never fires. movement_direction is derived from the
+  // same position delta. Player movement is expressed with modified_move_speed / is_sprinting /
+  // is_sneaking instead, and movement DIRECTION is resolved by the behaviour-pack script.
+  'position_delta', 'movement_direction',
 ]);
 
 /** Mob-entity-only additions that still resolve on a mob client entity. */

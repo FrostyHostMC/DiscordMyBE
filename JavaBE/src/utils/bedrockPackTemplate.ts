@@ -1,4 +1,15 @@
 import assetsData from "@/config/assets";
+
+/**
+ * Every export carries its build time in the pack names. Bedrock keeps previously imported packs,
+ * and two ports of the same mod otherwise show identical names in the world's pack list, so an
+ * older (broken) port that is still active and higher in the stack silently wins.
+ */
+const PACK_BUILD_STAMP = (() => {
+  const now = new Date();
+  const pad = (value: number) => String(value).padStart(2, '0');
+  return `build ${now.getUTCFullYear()}-${pad(now.getUTCMonth() + 1)}-${pad(now.getUTCDate())} ${pad(now.getUTCHours())}:${pad(now.getUTCMinutes())} UTC`;
+})();
 import type { RemakeItem, RemakeMechanic } from '@/types/remaker';
 import type { ExtractedZipEntry } from '@/utils/zip';
 import { randomUuid, safeFileId } from '@/utils/bedrockIds';
@@ -243,7 +254,7 @@ export function createPackFiles(name: string, id: string, description: string, m
   const behaviorManifest: Record<string, unknown> = {
     format_version: 2,
     header: {
-      name: `${name} (Behavior)`,
+      name: `${name} (Behavior) [${PACK_BUILD_STAMP}]`,
       description: `${description} [Bedrock Edition 1:1 Parity Port]`,
       uuid: behaviorUuid,
       version: [1, 0, 0],
@@ -283,7 +294,7 @@ export function createPackFiles(name: string, id: string, description: string, m
   const resourceManifest: Record<string, unknown> = {
     format_version: 2,
     header: {
-      name: `${name} (Resources)`,
+      name: `${name} (Resources) [${PACK_BUILD_STAMP}]`,
       description: `${description} [Bedrock Edition 1:1 Parity Port]`,
       uuid: resourceUuid,
       version: [1, 0, 0],
@@ -474,7 +485,6 @@ export function createPackFiles(name: string, id: string, description: string, m
     const TEXTURE_ROOT_FOLDERS = ['entity', 'mobs', 'mob', 'models', 'block', 'blocks', 'item', 'items'];
     let textureWrites = 0;
     for (const entry of archiveEntries) {
-      if (textureWrites >= 600) break;
       if (!entry.data || entry.data.length < 100) continue;
       const cleanTexturePath = entry.path.split('\\').join('/').toLowerCase();
       if (!cleanTexturePath.endsWith('.png')) continue;

@@ -1,3 +1,4 @@
+import { parseClipFacets } from '@/utils/animationStateInference';
 import type { ExtractedZipEntry } from '@/utils/zip';
 import type { MobAnimationAliases } from '@/utils/mobAnimationTemplates';
 import { translateJavaMathToMolang } from '@/utils/advancedMolangTranslator';
@@ -490,18 +491,54 @@ export function resolveGeckolibBones(
   };
 }
 
-/** Classifies imported clip ids into the semantic states an animation controller needs. */
+/**
+ * Classifies imported clip ids into the semantic states an animation controller needs.
+ * Uses the universal facet parser first (whole-word decomposition, so "walk" never claims a
+ * "run" clip and "idle_to_walk" transitions do not become the idle state), ranking candidates by
+ * how purely they express the role; the legacy substring rules only fill roles still empty.
+ */
 export function classifyClipRoles(clipIds: string[]): MobAnimationAliases {
   const aliases: MobAnimationAliases = {};
+  type Role = keyof MobAnimationAliases;
+  const scored: Array<{ id: string; role: Role; score: number }> = [];
   for (const animationId of clipIds) {
-    const tail = (animationId.split(/[.:/]+/).pop() ?? '').toLowerCase();
-    if (!aliases.idle && /idle|stand|ambient|breath|rest/.test(tail)) aliases.idle = animationId;
-    if (!aliases.walk && /walk|run|move|locomotion|step|stride/.test(tail)) aliases.walk = animationId;
-    if (!aliases.fly && /fly|flight|wing|flap|hover/.test(tail)) aliases.fly = animationId;
-    if (!aliases.attack && /attack|strike|swing|slash|cast|shoot|bite|claw|combo|hit|punch|thrust|stab/.test(tail)) aliases.attack = animationId;
-    if (!aliases.hurt && /hurt|damage|flinch|hit/.test(tail)) aliases.hurt = animationId;
-    if (!aliases.death && /death|die|dead|defeat/.test(tail)) aliases.death = animationId;
+    const facets = parseClipFacets(animationId);
+    if (!facets) continue;
+    const extra = facets.unknownTokens.length * 4 + (facets.item ? 2 : 0) + (facets.backward ? 6 : 0);
+    const plain = facets.postures.size === 0 && !facets.air && !facets.action;
+    if (plain && facets.motion === 'idle') scored.push({ id: animationId, role: 'idle', score: extra });
+    if (plain && facets.motion === 'walk') scored.push({ id: animationId, role: 'walk', score: extra });
+    if (plain && facets.motion === 'run') scored.push({ id: animationId, role: 'run', score: extra });
+    if (!facets.action && (facets.postures.has('fly') || facets.postures.has('glide'))) {
+      scored.push({ id: animationId, role: 'fly', score: extra + (facets.motion === 'idle' ? 3 : 0) });
+    }
+    if (facets.action === 'attack') scored.push({ id: animationId, role: 'attack', score: extra + facets.postures.size * 3 + (facets.motion ? 2 : 0) });
+    if (facets.action === 'hurt') scored.push({ id: animationId, role: 'hurt', score: extra + facets.postures.size * 3 });
+    if (facets.action === 'death') scored.push({ id: animationId, role: 'death', score: extra + facets.postures.size * 3 });
   }
+  scored.sort((a, b) => a.score - b.score || a.id.length - b.id.length);
+  const used = new Set<string>();
+  for (const candidate of scored) {
+    if (aliases[candidate.role] || used.has(candidate.id)) continue;
+    aliases[candidate.role] = candidate.id;
+    used.add(candidate.id);
+  }
+  for (const animationId of clipIds) {
+    if (used.has(animationId)) continue;
+    const tail = (animationId.split(/[.:/]+/).pop() ?? '').toLowerCase();
+    if (/(^|_)(to|transition|start|end|intro|outro)(_|$)/.test(tail)) continue;
+    const claim = (role: Role, pattern: RegExp) => {
+      if (!aliases[role] && !used.has(animationId) && pattern.test(tail)) { aliases[role] = animationId; used.add(animationId); }
+    };
+    claim('idle', /idle|stand|ambient|breath/);
+    claim('run', /run|sprint|gallop|charge/);
+    claim('walk', /walk|move|locomotion|step|stride/);
+    claim('fly', /fly|flight|wing|flap|hover/);
+    claim('death', /death|die|dead|defeat/);
+    claim('hurt', /hurt|damage|flinch/);
+    claim('attack', /attack|strike|swing|slash|cast|shoot|bite|claw|combo|hit|punch|thrust|stab/);
+  }
+  if (!aliases.walk && aliases.run) aliases.walk = aliases.run;
   return aliases;
 }
 

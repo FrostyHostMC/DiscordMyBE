@@ -52,6 +52,8 @@ export interface PlayerControllerSynthesis {
   files: Record<string, string>;
   controllerIds: string[];
   controllerDrivenClips: string[];
+  /** Clips that share a condition with a looping clip and therefore no state can ever reach. */
+  unreachableClips?: string[];
   report: PlayerControllerReport;
 }
 
@@ -91,6 +93,14 @@ export function synthesizePlayerAnimationController(options: {
   onLog?: (line: string) => void;
   /** Internal recursion guard when compiling the base and overlay layers independently. */
   _singleLayer?: boolean;
+  /**
+   * Layer suffix appended AFTER the namespace is normalised. safeFileId() caps identifiers at 32
+   * characters, so appending the suffix to the mod id first made every layer of a long-named mod
+   * collapse onto one controller id and one file (the overlay silently replaced the base layer).
+   */
+  _layerSuffix?: string;
+  /** Main clip id -> additive companion clip id; both are played by the same state. */
+  companions?: Record<string, string>;
 }): PlayerControllerSynthesis {
   const log = (line: string) => options.onLog?.(line);
   // Clips without a recovered condition remain registered on the entity but are not started
@@ -129,9 +139,9 @@ export function synthesizePlayerAnimationController(options: {
       : null;
     const overlayResult = synthesizePlayerAnimationController({
       ...options,
-      modId: `${options.modId}_overlay`,
       triggers: overlayTriggers,
       _singleLayer: true,
+      _layerSuffix: '_overlay',
     });
     const activeLayers = [
       { layer: 'base' as const, result: baseResult },
@@ -144,6 +154,7 @@ export function synthesizePlayerAnimationController(options: {
     const files = Object.assign({}, ...activeLayers.map(({ result }) => result.files));
     const controllerIds = activeLayers.flatMap(({ result }) => result.controllerIds);
     const controllerDrivenClips = activeLayers.flatMap(({ result }) => result.controllerDrivenClips);
+    const unreachableClips = activeLayers.flatMap(({ result }) => result.unreachableClips ?? []);
     const note = activeLayers.map(({ layer, result }) =>
       `${layer === 'base' ? 'Base' : 'Overlay'} layer: ${result.report.note}`,
     ).join(' ');
@@ -152,6 +163,7 @@ export function synthesizePlayerAnimationController(options: {
       files,
       controllerIds,
       controllerDrivenClips,
+      unreachableClips,
       report: {
         controllerId: baseResult?.report.controllerId ?? overlayResult.report.controllerId,
         filePath: baseResult?.report.filePath ?? overlayResult.report.filePath,
@@ -264,6 +276,7 @@ export function synthesizePlayerAnimationController(options: {
   states.base = {
     transitions: orderedGroups.map((group) => ({ [group[0].key]: group[0].condition })),
   };
+  const unreachable = new Set<string>();
   for (let groupIndex = 0; groupIndex < orderedGroups.length; groupIndex += 1) {
     const group = orderedGroups[groupIndex];
     const releaseKey = `await_release_${groupIndex + 1}`;
@@ -304,13 +317,16 @@ export function synthesizePlayerAnimationController(options: {
         transitions.push({ [releaseKey]: completion });
         releaseStateRequired = true;
       } else if (next && !completion) {
+        // Every later clip in this group is unreachable: never report it as controller-driven.
+        for (const later of group.slice(index + 1)) unreachable.add(later.clipId);
         sharedConditions.push(
           `${state.clipId} shares a condition with ${next.clipId}, but its looping/held source clip has no safe completion boundary; the controller keeps the first clip active instead of guessing a transition time.`,
         );
       }
 
+      const companion = options.companions?.[state.clipId];
       states[state.key] = {
-        animations: [state.clipId],
+        animations: companion ? [state.clipId, companion] : [state.clipId],
         blend_transition: 0.2,
         transitions,
       };
@@ -327,7 +343,7 @@ export function synthesizePlayerAnimationController(options: {
     }
   }
 
-  const namespace = safeFileId(options.modId) || 'aippy';
+  const namespace = `${safeFileId(options.modId) || 'aippy'}${options._layerSuffix ?? ''}`;
   const controllerId = `controller.animation.${namespace}.player_ported`;
   const filePath = `animation_controllers/${namespace}.player.animation_controllers.json`;
   const json = JSON.stringify(
@@ -344,7 +360,15 @@ export function synthesizePlayerAnimationController(options: {
     2,
   );
 
-  const drivenClips = planned.map((state) => state.clipId);
+  // Unreachable shared-condition clips get no state at all (a dead state fails the schema gate).
+  for (const key of Object.keys(states)) {
+    const state = states[key] as { animations?: string[] };
+    if (state.animations?.some((clipId) => unreachable.has(clipId))) delete states[key];
+  }
+  for (const state of Object.values(states) as Array<{ transitions?: Array<Record<string, string>> }>) {
+    if (state.transitions) state.transitions = state.transitions.filter((transition) => Object.keys(transition).every((target) => target in states));
+  }
+  const drivenClips = planned.map((state) => state.clipId).filter((clipId) => !unreachable.has(clipId));
   const note =
     `${controllerId} generated with ${planned.length} clip state(s) across ${orderedGroups.length} activation group(s), sequencing same-condition variants once per activation and latching completed one-shots until release, ` +
     `declared after the vanilla root controller so an active ported state answers last and wins while vanilla keeps driving otherwise. ` +
@@ -365,6 +389,7 @@ export function synthesizePlayerAnimationController(options: {
     files: { [filePath]: json },
     controllerIds: [controllerId],
     controllerDrivenClips: drivenClips,
+    unreachableClips: [...unreachable],
     report: {
       controllerId,
       filePath,
