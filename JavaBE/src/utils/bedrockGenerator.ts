@@ -46,6 +46,12 @@ import { runPortValidation } from '@/utils/packPortValidator';
 import { enforcePlayerWiring } from '@/utils/playerWiringEnforcer';
 import { resolvePlayerDependencies } from '@/utils/playerDependencyResolver';
 import { guaranteePlayerBaselineWiring } from '@/utils/playerBaselineGuard';
+import { portDatapackFunctions, formatFunctionPortLog } from '@/utils/datapackFunctionPort';
+import { mergeScriptImports, appendScriptBlock } from '@/utils/scriptImportMerge';
+import { portPalladiumPowers, formatPalladiumPortLog } from '@/utils/palladiumPowerPort';
+import { buildPalladiumHudFiles } from '@/utils/palladiumHud';
+import { sanitizeBedrockPack, formatPackSanitizeLog } from '@/utils/bedrockPackSanitizer';
+import { resolveVanillaBedrockTexture } from '@/utils/vanillaTextureMap';
 import { applyMolangCompatibilityRepairs } from '@/utils/molangCompatibility';
 import { bindMolangVariableScopes } from '@/utils/molangScopeBinder';
 import { buildMolangDependencyGraph } from '@/utils/molangDependencyGraph';
@@ -343,6 +349,26 @@ export async function generateBedrockRemake(
   const name = portAnalysis.addonName;
   const description = portAnalysis.description;
   const items: RemakeItem[] = [...portAnalysis.items];
+  // A mod's own language file names every item it registers, including items that are registered only in
+  // Java code (no JSON anywhere). An item the lang file names that the scan did not find is added from that
+  // evidence, so the textures, models and recipes that refer to it have something to attach to.
+  {
+    const have = new Set(items.map((entry) => entry.id.replace(/^[^:]*:/, '')));
+    const decoder = new TextDecoder();
+    for (const entry of fileEntries ?? []) {
+      const m = /(?:^|\/)assets\/([^/]+)\/lang\/en_us\.json$/.exec(entry.path);
+      if (!m || m[1] === 'minecraft') continue;
+      let lang: Record<string, unknown>;
+      try { lang = JSON.parse(decoder.decode(entry.data)); } catch { continue; }
+      for (const [key, value] of Object.entries(lang)) {
+        const k = new RegExp(`^item\\.${m[1].replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\.([a-z0-9_]+)$`).exec(key);
+        if (!k || typeof value !== 'string' || have.has(k[1])) continue;
+        have.add(k[1]);
+        items.push({ id: k[1], name: value, type: 'item', category: 'item' });
+        log(`[ITEM] "${value}" -> added from the mod's language file (registered in Java code only): ${k[1]}`);
+      }
+    }
+  }
   const mechanics: RemakeMechanic[] = [...portAnalysis.mechanics];
   const shapes: Record<string, string> = { ...portAnalysis.shapes };
 
@@ -1383,6 +1409,8 @@ export type RemakeResult = BedrockRemake & {
 };
 
 export interface ConvertJavaToBedrockOptions {
+  /** Bedrock input chosen for each key-driven ability (`<power>#<ability>` -> trigger). Missing entries get a default. */
+  keyMappings?: Record<string, string>;
   brief: string;
   fileName: string | null;
   entries: ExtractedZipEntry[];
@@ -1692,7 +1720,7 @@ export async function convertJavaToBedrockAddon(
         : '';
       remake.behaviorPackFiles['scripts/main.js'] = existingScript.includes(playerActivationScript)
         ? existingScript
-        : [existingScript, playerActivationScript].filter(Boolean).join('\n\n');
+        : appendScriptBlock(existingScript, playerActivationScript);
       integrityLog(
         `[WIRE:SCRIPT] Player animation activation script merged into scripts/main.js (${playerActivationScript.split('\n').length} line(s)); every failed registration or playback attempt is logged at runtime, and /<namespace>:animation_test replays each ported clip on the executing player.`,
       );
@@ -1781,6 +1809,17 @@ export async function convertJavaToBedrockAddon(
       remake.parityHealth.universalVariables = remake.universalVariables;
     }
   }
+  // Palladium-style powers (data/<ns>/palladium/powers + item_powers) -> script runtime. Merged into
+  // scripts/main.js BEFORE the script-retention check below so the entry module and its manifest
+  // declaration are kept; the grant/revoke functions are added after the generated-content strip.
+  const palladiumPort = portPalladiumPowers(options.entries ?? [], options.keyMappings ?? {});
+  if (palladiumPort.script) {
+    const existingMain = typeof remake.behaviorPackFiles['scripts/main.js'] === 'string'
+      ? (remake.behaviorPackFiles['scripts/main.js'] as string)
+      : '';
+    remake.behaviorPackFiles['scripts/main.js'] = appendScriptBlock(existingMain, palladiumPort.script);
+  }
+  for (const line of formatPalladiumPortLog(palladiumPort.report)) integrityLog(line);
   // A script is only kept when a source-driven stage produced one: recovered automation or the
   // activation half of an evidenced animation port. Otherwise the entry module is withheld as
   // before, so a mod with nothing to automate never ships an empty script pack.
@@ -1816,6 +1855,22 @@ export async function convertJavaToBedrockAddon(
   };
   const removedExtras = stripUnsupportedGeneratedContent(remake.behaviorPackFiles, shipsScript);
   stripUnsupportedGeneratedContent(remake.resourcePackFiles);
+  // Datapack functions (data/<ns>/function(s)/**.mcfunction) -> Bedrock functions, command by command.
+  // Ported AFTER the generated-content strip above, which removes the old placeholder functions/ folder.
+  for (const [path, content] of Object.entries(palladiumPort.files)) {
+    if (remake.behaviorPackFiles[path] === undefined) remake.behaviorPackFiles[path] = content;
+  }
+  if (palladiumPort.hudIcons.length > 0 && palladiumPort.report.keyAbilities > 0 && palladiumPort.script.includes('hud: ') === false) {
+    // Added after the generated-content strip, which removes the `ui/` folder from the resource pack.
+    const hud = await buildPalladiumHudFiles(palladiumPort.hudIcons, options.entries ?? [], remake.resourcePackFiles);
+    for (const [path, content] of Object.entries(hud.files)) remake.resourcePackFiles[path] = content;
+    integrityLog(hud.note);
+  }
+  const functionPort = portDatapackFunctions(options.entries ?? []);
+  for (const [path, content] of Object.entries(functionPort.files)) {
+    if (remake.behaviorPackFiles[path] === undefined) remake.behaviorPackFiles[path] = content;
+  }
+  for (const line of formatFunctionPortLog(functionPort.report)) integrityLog(line);
   const behaviorManifest = remake.behaviorPackFiles['manifest.json'];
   if (typeof behaviorManifest === 'string') {
     try {
@@ -2815,6 +2870,52 @@ export async function convertJavaToBedrockAddon(
   // The archive is built from these exact maps. Comparing them with the file set the final audits
   // measured is what turns "the new engine exists in the code" into "the new engine produced this
   // archive": a stage that wrote after the audits, or a run that bypassed them, is reported here.
+  // Stages append their own script text, each with its own import line; duplicate bindings make the
+  // whole script a SyntaxError on Bedrock, so merge them before the archive is assembled.
+  for (const [path, content] of Object.entries(remake.behaviorPackFiles)) {
+    if (!path.startsWith('scripts/') || !path.endsWith('.js') || typeof content !== 'string') continue;
+    const mergedScript = mergeScriptImports(content);
+    if (mergedScript.merged > 0) {
+      remake.behaviorPackFiles[path] = mergedScript.code;
+      integrityLog(`[SCRIPT] ${path}: merged ${mergedScript.merged} duplicate import statement(s) so the script is valid and loads.`);
+    }
+  }
+  // A block whose Java model textures are vanilla blocks (blue_ice, stone, ...) ships no PNG of its own; the
+  // porter would otherwise stand in a flat colour. Point its terrain/item entries at the matching Bedrock
+  // vanilla texture instead, which the game resolves from its own resources.
+  {
+    const dec = new TextDecoder();
+    const models = new Map<string, Record<string, any>>();
+    for (const entry of options.entries ?? []) {
+      const m = /(?:^|\/)assets\/[^/]+\/models\/block\/([^/]+)\.json$/.exec(entry.path);
+      if (!m) continue;
+      try { models.set(m[1], JSON.parse(dec.decode(entry.data))); } catch { /* unreadable model */ }
+    }
+    const readFile = (path: string): any => { const raw = remake.resourcePackFiles[path]; try { return raw ? JSON.parse(typeof raw === 'string' ? raw : dec.decode(raw as Uint8Array)) : null; } catch { return null; } };
+    const terrain = readFile('textures/terrain_texture.json');
+    const itemTex = readFile('textures/item_texture.json');
+    let remapped = 0;
+    if (terrain?.texture_data) {
+      for (const id of Object.keys(terrain.texture_data)) {
+        const refs = Object.entries(models.get(id)?.textures ?? {}).filter(([k, v]) => k !== 'particle' && typeof v === 'string').map(([, v]) => v as string);
+        if (refs.length === 0 || !refs.every((ref) => /^(minecraft:)?block\//.test(ref))) continue;
+        const vanilla = resolveVanillaBedrockTexture(refs[0]);
+        if (!vanilla) continue;
+        terrain.texture_data[id] = { textures: vanilla };
+        delete remake.resourcePackFiles[`textures/blocks/${id}.png`];
+        if (itemTex?.texture_data?.[id]) itemTex.texture_data[id] = { textures: vanilla };
+        delete remake.resourcePackFiles[`textures/items/${id}.png`];
+        remapped += 1;
+      }
+    }
+    if (remapped > 0) {
+      remake.resourcePackFiles['textures/terrain_texture.json'] = JSON.stringify(terrain, null, 2);
+      if (itemTex) remake.resourcePackFiles['textures/item_texture.json'] = JSON.stringify(itemTex, null, 2);
+      integrityLog(`[TEXTURE] ${remapped} block(s) use vanilla block textures; mapped to the Bedrock vanilla texture instead of a stand-in.`);
+    }
+  }
+  // Last schema pass before the archive is assembled: later stages re-emit entity and attachable files.
+  for (const line of formatPackSanitizeLog(sanitizeBedrockPack(remake.resourcePackFiles, remake.behaviorPackFiles))) integrityLog(line);
   const pipelineTrace = animationTrace.verify(remake.resourcePackFiles, remake.behaviorPackFiles);
   remake.pipelineTrace = pipelineTrace;
   if (remake.parityHealth) remake.parityHealth.pipelineTrace = pipelineTrace;

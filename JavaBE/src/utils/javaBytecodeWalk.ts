@@ -8,8 +8,9 @@
 export type BytecodeEvent =
   | { kind: 'str'; value: string }
   | { kind: 'int'; value: number }
+  | { kind: 'num'; value: number }
   | { kind: 'field'; owner: string; name: string }
-  | { kind: 'invoke'; owner: string; name: string; desc: string; bootstrap?: number; target?: string };
+  | { kind: 'invoke'; owner: string; name: string; desc: string; bootstrap?: number; target?: string; targetOwner?: string };
 
 export interface WalkedMethod {
   name: string;
@@ -39,6 +40,7 @@ interface PoolEntry {
   b?: number;
   text?: string;
   int?: number;
+  num?: number;
 }
 
 function readPool(view: DataView, data: Uint8Array): { pool: PoolEntry[]; end: number } | null {
@@ -57,10 +59,10 @@ function readPool(view: DataView, data: Uint8Array): { pool: PoolEntry[]; end: n
       pool[index] = { tag, int: view.getInt32(offset) };
       offset += 4;
     } else if (tag === 4) {
-      pool[index] = { tag };
+      pool[index] = { tag, num: view.getFloat32(offset) };
       offset += 4;
     } else if (tag === 5 || tag === 6) {
-      pool[index] = { tag };
+      pool[index] = tag === 6 ? { tag, num: view.getFloat64(offset) } : { tag };
       offset += 8;
       index += 1;
     } else if (tag === 7 || tag === 8 || tag === 16 || tag === 19 || tag === 20) {
@@ -135,6 +137,7 @@ export function walkClassMethods(data: Uint8Array): WalkedMethod[] | null {
             const entry = pool[index];
             if (!entry) return;
             if (entry.tag === 3 && entry.int !== undefined) pushInt(entry.int);
+            else if ((entry.tag === 4 || entry.tag === 6) && entry.num !== undefined) events.push({ kind: 'num', value: Math.round(entry.num * 1e6) / 1e6 });
             else if (entry.tag === 8) events.push({ kind: 'str', value: utf(entry.a) });
           };
           while (pc < end) {
@@ -143,7 +146,9 @@ export function walkClassMethods(data: Uint8Array): WalkedMethod[] | null {
             else if (op === 0x10) pushInt(view.getInt8(pc + 1));
             else if (op === 0x11) pushInt(view.getInt16(pc + 1));
             else if (op === 0x12) pushConst(view.getUint8(pc + 1));
-            else if (op === 0x13) pushConst(view.getUint16(pc + 1));
+            else if (op === 0x13 || op === 0x14) pushConst(view.getUint16(pc + 1));
+            else if (op >= 0x0b && op <= 0x0d) events.push({ kind: 'num', value: op - 0x0b });
+            else if (op === 0x0e || op === 0x0f) events.push({ kind: 'num', value: op - 0x0e });
             else if (op === 0xb2 || op === 0xb4) {
               const ref = pool[view.getUint16(pc + 1)];
               if (ref) events.push({ kind: 'field', owner: className(ref.a), name: nameOf(ref.b) });
@@ -186,6 +191,7 @@ export function walkClassMethods(data: Uint8Array): WalkedMethod[] | null {
     const classAttrs = view.getUint16(offset);
     offset += 2;
     const targets: string[] = [];
+    const owners: string[] = [];
     for (let a = 0; a < classAttrs; a += 1) {
       const attrName = utf(view.getUint16(offset));
       const attrLength = view.getUint32(offset + 2);
@@ -196,14 +202,16 @@ export function walkClassMethods(data: Uint8Array): WalkedMethod[] | null {
         for (let b = 0; b < total; b += 1) {
           const argc = view.getUint16(at + 2);
           let target = '';
+          let targetOwner = '';
           for (let k = 0; k < argc; k += 1) {
             const handle = pool[view.getUint16(at + 4 + k * 2)];
             if (handle?.tag === 15) {
               const ref = pool[handle.b ?? 0];
-              if (ref && (ref.tag === 10 || ref.tag === 11)) target = nameOf(ref.b);
+              if (ref && (ref.tag === 10 || ref.tag === 11)) { target = nameOf(ref.b); targetOwner = className(ref.a); }
             }
           }
           targets[b] = target;
+          owners[b] = targetOwner;
           at += 4 + argc * 2;
         }
       }
@@ -211,10 +219,26 @@ export function walkClassMethods(data: Uint8Array): WalkedMethod[] | null {
     }
     for (const method of methods) {
       for (const event of method.events) {
-        if (event.kind === 'invoke' && event.bootstrap !== undefined) event.target = targets[event.bootstrap];
+        if (event.kind === 'invoke' && event.bootstrap !== undefined) { event.target = targets[event.bootstrap]; event.targetOwner = owners[event.bootstrap]; }
       }
     }
     return methods;
+  } catch {
+    return null;
+  }
+}
+
+/** This class's own name and its superclass, read from the class header. */
+export function readClassNames(data: Uint8Array): { name: string; superName: string } | null {
+  if (data.length < 24) return null;
+  const view = new DataView(data.buffer, data.byteOffset, data.byteLength);
+  try {
+    if (view.getUint32(0) !== 0xcafebabe) return null;
+    const parsed = readPool(view, data);
+    if (!parsed) return null;
+    const { pool } = parsed;
+    const nameAt = (index: number) => pool[pool[index]?.a ?? 0]?.text ?? '';
+    return { name: nameAt(view.getUint16(parsed.end + 2)), superName: nameAt(view.getUint16(parsed.end + 4)) };
   } catch {
     return null;
   }

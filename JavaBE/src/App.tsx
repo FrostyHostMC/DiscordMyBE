@@ -1,4 +1,4 @@
-import { useState, useEffect, useRef, type CSSProperties } from 'react';
+import { useState, useEffect, useRef, useMemo, type CSSProperties } from 'react';
 import { Cpu, RotateCcw, Download, Activity, Sliders, Wrench, Sparkles, ScanSearch, PackageCheck } from 'lucide-react';
 import { useRemakerAudio } from '@/hooks/useRemakerAudio';
 import { type ExtractedZipEntry } from '@/utils/zip';
@@ -21,6 +21,8 @@ import { MotionSmoothingPanel } from '@/components/MotionSmoothingPanel';
 import { BehaviorTranslationPanel } from '@/components/BehaviorTranslationPanel';
 import { ValidationDashboard } from '@/components/ValidationDashboard';
 import { ModelPortPanel } from '@/components/ModelPortPanel';
+import { KeyMappingPanel } from '@/components/KeyMappingPanel';
+import { detectKeyAbilities } from '@/utils/palladiumPowerPort';
 import { deliverJavaBEAddon } from '@/utils/downloadDelivery';
 import { getAutoUpscaleLegacyTextures, setAutoUpscaleLegacyTextures } from '@/utils/pngUtils';
 
@@ -51,6 +53,10 @@ export default function App() {
   const [brief, setBrief] = useState('');
   const [file, setFile] = useState<File | null>(null);
   const [entries, setEntries] = useState<ExtractedZipEntry[]>([]);
+  // Key-driven abilities found in the mod's own data, plus the Bedrock input the user picked for each.
+  const keyAbilities = useMemo(() => detectKeyAbilities(entries), [entries]);
+  const [keyMappings, setKeyMappings] = useState<Record<string, string>>({});
+  useEffect(() => { setKeyMappings({}); }, [entries]);
   const [stage, setStage] = useState<'idle' | 'analyzing' | 'generating' | 'ready' | 'error'>('idle');
   const [error, setError] = useState<string | null>(null);
   const [logs, setLogs] = useState<string[]>([]);
@@ -139,7 +145,7 @@ export default function App() {
         await pauseForUi(24);
       }
       setStage('generating'); appendLog('[BUILD] Converting supported content and validating the generated add-on...');
-      const result = await convertJavaToBedrockAddon({ brief, fileName: sourceFile?.name || null, entries: workingEntries, decompileData: inspection, enableUpscaling: upscalingEnabled, targetVersion: automatic.targetVersion, experimentConfig: automatic.config, enableGeyser: false, geyserVersion: '2.6.0', onLog: appendLog, onAutoRepairTrigger: () => setIsAutoHealing(true) });
+      const result = await convertJavaToBedrockAddon({ brief, fileName: sourceFile?.name || null, entries: workingEntries, decompileData: inspection, keyMappings, enableUpscaling: upscalingEnabled, targetVersion: automatic.targetVersion, experimentConfig: automatic.config, enableGeyser: false, geyserVersion: '2.6.0', onLog: appendLog, onAutoRepairTrigger: () => setIsAutoHealing(true) });
       setIsAutoHealing(false); setRemake(result); setStage('ready'); playSuccess();
       appendLog('[DONE] Add-on is ready. Review validation and unsupported-content notes before testing in Minecraft.');
     } catch (err) {
@@ -210,6 +216,7 @@ export default function App() {
 
         {activeWorkspace === 'convert' && <>
           <section className="rounded-2xl border border-slate-800 bg-slate-900/70 p-3.5 sm:p-5"><InputPanel value={brief} file={file} entries={entries} upscalingEnabled={upscalingEnabled} onChange={setBrief} onFileLoaded={(newFile, newEntries) => { setFile(newFile); setEntries(newEntries); setStage('idle'); setRemake(null); setError(null); setExportStatus(null); setInspectionStats(null); if (newFile) appendLog(`[SCAN] ${newFile.name} loaded; conversion options are inferred from its contents.`); if (newFile && newEntries.length > 0) void handleGenerate(newFile, newEntries); }} onGenerate={() => void handleGenerate()} onUpscalingChange={updateUpscaling} generating={stage === 'analyzing' || stage === 'generating'} accent={accent} /></section>
+          {keyAbilities.length > 0 && <KeyMappingPanel abilities={keyAbilities} mappings={keyMappings} onChange={(id, trigger) => setKeyMappings(current => ({ ...current, [id]: trigger }))} onReset={() => setKeyMappings({})} accent={accent} />}
           {entries.length > 0 && <TexturePreviewComparison entries={entries} upscalingEnabled={upscalingEnabled} />}
           {stage === 'ready' && remake && <section className="flex flex-col gap-3 rounded-2xl border border-emerald-700/40 bg-emerald-950/20 p-4"><div className="flex flex-wrap items-center justify-between gap-2"><div><h2 className="font-bold text-white">{remake.name}</h2><p className="text-xs text-slate-400">Bedrock add-on ready to download</p></div><span className="max-w-full truncate font-mono text-[10px] text-emerald-200">{remake.fileName}</span></div><p className="text-xs leading-relaxed text-slate-300">Review validation and unsupported-content notes before importing. Conversion results can still require in-game testing.</p>{remake.zipBytes.length > 0 ? <button type="button" onClick={() => void handleExport()} disabled={exporting} className="flex min-h-[60px] items-center justify-center gap-2 rounded-xl bg-violet-300 px-4 text-sm font-bold text-slate-950 active:scale-[0.99] disabled:opacity-50"><Download className="h-5 w-5" />{exporting ? 'Preparing download…' : 'Download Bedrock add-on'}</button> : <p className="rounded-xl border border-emerald-700/40 bg-emerald-950/20 px-4 py-3 text-center text-xs text-emerald-200">Export handed off. Temporary addon data cleared from this session.</p>}{exportStatus && <p aria-live="polite" className="text-xs text-emerald-200">{exportStatus}</p>}{validationReport && <button type="button" onClick={() => switchTab('validation')} className="min-h-[52px] rounded-xl border border-slate-700 px-3 text-xs font-semibold text-slate-200 active:bg-slate-800">Review validation · {validationReport.repairedCount} repaired · {validationReport.errorCount} unresolved</button>}</section>}
           <section className="rounded-2xl border border-slate-800 bg-slate-900/55 p-3.5 sm:p-4"><AnalysisPanel stage={stage} error={error} accent={accent2} decompileStats={currentStats || remake?.decompileStats} translationStatus={remake?.translationStatus} logs={logs} parityHealth={remake?.parityHealth} isAutoHealing={isAutoHealing} /></section>

@@ -177,6 +177,13 @@ export function stabilizeUvSheet(input: UvSheetInput): UvSheet {
   if (pixelSpace) {
     let width = declaredKnown ? declaredWidth : actualWidth ?? pow2Sheet(extent.maxU);
     let height = declaredKnown ? declaredHeight : actualHeight ?? pow2Sheet(extent.maxV);
+    // No declared sheet, but the shipped texture is known and holds every UV: that texture is the sheet.
+    // (Rounding the UV extent up to a power of two would double a 64px sheet and shift every face.)
+    if (!declaredKnown && actualWidth && actualHeight
+      && extent.maxU <= actualWidth * 1.02 + 0.5 && extent.maxV <= actualHeight * 1.02 + 0.5) {
+      width = actualWidth;
+      height = actualHeight;
+    }
     if (!declaredKnown && (extent.maxU > width || extent.maxV > height)) {
       // No declared sheet at all (common in GeckoLib): derive a sheet that holds the
       // pixel-space UVs, which keeps every face on the pixels it was authored for.

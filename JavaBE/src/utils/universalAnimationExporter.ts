@@ -1,4 +1,5 @@
 import type { UniversalAnimationIRReport } from '@/utils/universalAnimationIR';
+import { appendScriptBlock } from '@/utils/scriptImportMerge';
 import { emitAnimationClip } from '@/utils/animationIREmitter';
 import { safeFileId } from '@/utils/bedrockIds';
 import { buildPlayerClientEntity } from '@/utils/playerClientEntity';
@@ -640,9 +641,7 @@ export function exportUniversalAnimationIR(input: {
       };
     });
     report.selfTestScript = buildSelfTestScript(clipTests, namespace);
-      input.behaviorPackFiles['scripts/main.js'] = [existingScript, report.selfTestScript]
-        .filter(Boolean)
-        .join('\n\n');
+      input.behaviorPackFiles['scripts/main.js'] = appendScriptBlock(existingScript, report.selfTestScript);
       log(
         `[ANIM:WRITE] Sequential playback-request diagnostic merged: /${namespace}:animation_test requests each of ${registeredIds.length} registered clip(s) one at a time and reports Script API exceptions. The API cannot verify visible bone rendering; in-game inspection is still required.`,
       );

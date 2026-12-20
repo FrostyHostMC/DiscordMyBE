@@ -125,15 +125,7 @@ async function samplePalette(data: Uint8Array): Promise<string[]> {
 import { generateEggColors } from '@/utils/bedrockIds';
 
 // Solid, high-contrast, fully opaque 16x16 icon bytes so fallback items never render invisible.
-const FALLBACK_16X16 = new Uint8Array([
-  137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68, 82, 0, 0, 0, 16, 0,
-  0, 0, 16, 8, 6, 0, 0, 0, 31, 243, 255, 97, 0, 0, 0, 80, 73, 68, 65, 84, 120,
-  156, 99, 96, 96, 248, 207, 192, 192, 192, 196, 192, 192, 192, 4, 36, 18, 57, 188,
-  128, 65, 76, 168, 6, 97, 24, 131, 194, 48, 6, 133, 97, 12, 10, 195, 24, 6, 134,
-  96, 24, 48, 140, 1, 12, 194, 128, 65, 76, 168, 6, 97, 24, 131, 194, 48, 6, 133,
-  97, 12, 10, 195, 24, 0, 0, 145, 128, 22, 140, 241, 114, 110, 195, 0, 0, 0, 0, 73,
-  69, 78, 68, 174, 66, 96, 130,
-]);
+const FALLBACK_16X16 = new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68, 82, 0, 0, 0, 16, 0, 0, 0, 16, 8, 6, 0, 0, 0, 31, 243, 255, 97, 0, 0, 0, 26, 73, 68, 65, 84, 120, 218, 99, 176, 216, 251, 227, 63, 37, 152, 97, 212, 128, 81, 3, 70, 13, 24, 46, 6, 0, 0, 117, 2, 236, 31, 50, 148, 194, 201, 0, 0, 0, 0, 73, 69, 78, 68, 174, 66, 96, 130]);
 
 async function normalizeItemIconBytes(data: Uint8Array): Promise<Uint8Array> {
   if (typeof document === 'undefined') return data;

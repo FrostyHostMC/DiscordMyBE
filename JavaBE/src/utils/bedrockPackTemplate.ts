@@ -5,11 +5,12 @@ import assetsData from "@/config/assets";
  * and two ports of the same mod otherwise show identical names in the world's pack list, so an
  * older (broken) port that is still active and higher in the stack silently wins.
  */
-const PACK_BUILD_STAMP = (() => {
+// Evaluated per export (not once when the app loads), so every port carries its own stamp.
+const packBuildStamp = (): string => {
   const now = new Date();
   const pad = (value: number) => String(value).padStart(2, '0');
-  return `build ${now.getUTCFullYear()}-${pad(now.getUTCMonth() + 1)}-${pad(now.getUTCDate())} ${pad(now.getUTCHours())}:${pad(now.getUTCMinutes())} UTC`;
-})();
+  return `build ${now.getUTCFullYear()}-${pad(now.getUTCMonth() + 1)}-${pad(now.getUTCDate())} ${pad(now.getUTCHours())}:${pad(now.getUTCMinutes())}:${pad(now.getUTCSeconds())} UTC`;
+};
 import type { RemakeItem, RemakeMechanic } from '@/types/remaker';
 import type { ExtractedZipEntry } from '@/utils/zip';
 import { randomUuid, safeFileId } from '@/utils/bedrockIds';
@@ -113,7 +114,7 @@ class ResourcePackFileState {
 }
 
 /** Minimal valid 16x16 PNG — Bedrock data-driven items require 16x16 minimum. */
-const FALLBACK_ITEM_PNG_BYTES = new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68, 82, 0, 0, 0, 16, 0, 0, 0, 16, 8, 6, 0, 0, 0, 31, 243, 255, 97, 0, 0, 0, 34, 73, 68, 65, 84, 120, 156, 99, 100, 248, 207, 192, 192, 192, 4, 36, 18, 57, 188, 128, 65, 76, 168, 6, 97, 24, 131, 194, 48, 6, 133, 97, 12, 10, 195, 24, 0, 0, 226, 32, 2, 70, 77, 83, 13, 142, 0, 0, 0, 0, 73, 69, 78, 68, 174, 66, 96, 130]);
+const FALLBACK_ITEM_PNG_BYTES = new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68, 82, 0, 0, 0, 16, 0, 0, 0, 16, 8, 6, 0, 0, 0, 31, 243, 255, 97, 0, 0, 0, 26, 73, 68, 65, 84, 120, 218, 99, 176, 216, 251, 227, 63, 37, 152, 97, 212, 128, 81, 3, 70, 13, 24, 46, 6, 0, 0, 117, 2, 236, 31, 50, 148, 194, 201, 0, 0, 0, 0, 73, 69, 78, 68, 174, 66, 96, 130]);
 
 /**
  * Generates an authentic Bedrock Addon pack icon if none was present in the JAR root.
@@ -254,7 +255,7 @@ export function createPackFiles(name: string, id: string, description: string, m
   const behaviorManifest: Record<string, unknown> = {
     format_version: 2,
     header: {
-      name: `${name} (Behavior) [${PACK_BUILD_STAMP}]`,
+      name: `${name} (Behavior) [${packBuildStamp()}]`,
       description: `${description} [Bedrock Edition 1:1 Parity Port]`,
       uuid: behaviorUuid,
       version: [1, 0, 0],
@@ -294,7 +295,7 @@ export function createPackFiles(name: string, id: string, description: string, m
   const resourceManifest: Record<string, unknown> = {
     format_version: 2,
     header: {
-      name: `${name} (Resources) [${PACK_BUILD_STAMP}]`,
+      name: `${name} (Resources) [${packBuildStamp()}]`,
       description: `${description} [Bedrock Edition 1:1 Parity Port]`,
       uuid: resourceUuid,
       version: [1, 0, 0],
