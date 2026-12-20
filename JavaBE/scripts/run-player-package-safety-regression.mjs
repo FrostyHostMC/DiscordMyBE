@@ -51,7 +51,7 @@ try {
   assert.deepEqual(restoredDescription.textures, baseline.VANILLA_PLAYER_TEXTURES);
   assert.deepEqual(restoredDescription.geometry, baseline.VANILLA_PLAYER_GEOMETRY);
   assert.equal(restoredDescription.scripts.scale, baseline.VANILLA_PLAYER_SCALE);
-  assert.equal(restoredDescription.should_update_effects_offscreen, baseline.VANILLA_PLAYER_SHOULD_UPDATE_EFFECTS_OFFSCREEN);
+  assert.equal(restoredDescription.scripts.should_update_effects_offscreen, baseline.VANILLA_PLAYER_SHOULD_UPDATE_EFFECTS_OFFSCREEN);
   assert.ok(baseline.VANILLA_PLAYER_RENDER_CONTROLLER_IDS.size
     === baseline.VANILLA_PLAYER_RENDER_CONTROLLERS.length,
   'the complete vanilla first-/third-person render controller baseline must be present');
