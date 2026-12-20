@@ -9,6 +9,7 @@ import type {
 } from '@/types/remaker';
 import type { ExtractedZipEntry } from '@/utils/zip';
 import { detectCooldownTicks } from '@/utils/behaviorSignalDetectors';
+import { collectItemDataUsage } from '@/utils/itemDataUsage';
 
 /**
  * Universal, evidence-based item semantics.
@@ -315,6 +316,7 @@ export function createItemSemanticContext(input: {
   const entries = input.entries ?? [];
   const entityNames = input.entities ?? [];
   const tagsById = collectItemTags(entries);
+  const usageById = collectItemDataUsage(entries);
   const definitionsById = collectItemDefinitions(entries);
   const tierDocuments = collectTierDocuments(entries);
   const archivePaths = entries.map((entry) => entry.path.replace(/\\/g, '/').toLowerCase());
@@ -392,6 +394,18 @@ export function createItemSemanticContext(input: {
             'data-signature', WEIGHT_DATA, fromDefinition.detail, fromDefinition.slot);
           declaredStats = { damage: fromDefinition.damage, durability: fromDefinition.durability };
         }
+      }
+
+      // 4c. How the mod's own data documents use the item (power bindings, recipes).
+      const usage = usageById.get(slug);
+      if (usage && usage.powers.length > 0) {
+        push('utility', 'Item bound to a mod power (item_powers)', 'flat', ['use-hook'],
+          'data-signature', WEIGHT_DATA, `data: item_powers binds "${slug}" to power ${usage.powers.slice(0, 3).join(', ')}`);
+      }
+      if (usage && usage.ingredientIn.length > 0) {
+        push('material', 'Crafting material (recipe ingredient)', 'flat', [],
+          'data-signature', WEIGHT_DATA,
+          `data: "${slug}" is an ingredient in ${usage.ingredientIn.length} recipe(s) (${usage.ingredientIn.slice(0, 2).join(', ')})`);
       }
 
       // 5. Archive assets: a blockstate or block model proves a block item. An item texture on
