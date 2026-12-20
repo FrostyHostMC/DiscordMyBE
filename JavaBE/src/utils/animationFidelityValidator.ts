@@ -737,6 +737,10 @@ export function validateAnimationFidelity(input: {
   for (const clipId of Object.keys(shipped)) {
     if (interpretedShippedClipIds.has(clipId) || ir.clips[clipId]) continue;
     if (ENGINE_VANILLA.test(clipId)) continue;
+    // An additive companion carries the position-only and torso-compensation tracks of its main
+    // player clip; it is measured together with that clip, not as an independent source record.
+    const companionMain = clipId.endsWith('_additive') ? clipId.slice(0, -'_additive'.length) : null;
+    if (companionMain && (interpretedShippedClipIds.has(companionMain) || ir.clips[companionMain] || shipped[companionMain])) continue;
     issues.push({
       severity: 'info',
       rule: 'uninterpreted-clip',

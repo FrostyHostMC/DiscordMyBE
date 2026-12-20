@@ -311,13 +311,74 @@ function fixItemIcons(
   }
 }
 
+/** Split on a separator only at parenthesis depth 0 and outside string literals. */
+function splitTopLevel(expression: string, separator: '||'): string[] {
+  const parts: string[] = [];
+  let depth = 0;
+  let quote: string | null = null;
+  let start = 0;
+  for (let i = 0; i < expression.length; i += 1) {
+    const char = expression[i];
+    if (quote) { if (char === quote) quote = null; continue; }
+    if (char === "'" || char === '"') { quote = char; continue; }
+    if (char === '(' || char === '[' || char === '{') depth += 1;
+    else if (char === ')' || char === ']' || char === '}') depth = Math.max(0, depth - 1);
+    else if (depth === 0 && expression.startsWith(separator, i)) {
+      parts.push(expression.slice(start, i));
+      start = i + separator.length;
+      i += separator.length - 1;
+    }
+  }
+  parts.push(expression.slice(start));
+  return parts.map((part) => part.trim()).filter((part) => part.length > 0);
+}
+
+/**
+ * Removes OR-alternatives that use unsupported queries, at every nesting level. The previous
+ * splitter cut on every "||" regardless of parentheses, so a nested condition such as
+ * `a || (b && !(c || query.has_target))` was truncated into invalid Molang.
+ */
+function stripExpression(expression: string, queries: string[]): string {
+  const kept: string[] = [];
+  for (const term of splitTopLevel(expression, '||')) {
+    if (!queries.some((query) => term.includes(query))) { kept.push(term); continue; }
+    // Recurse into every parenthesised group of this term first.
+    let rebuilt = '';
+    let depth = 0;
+    let groupStart = -1;
+    let quote: string | null = null;
+    for (let i = 0; i < term.length; i += 1) {
+      const char = term[i];
+      if (quote) { if (char === quote) quote = null; if (depth === 0) rebuilt += char; continue; }
+      if (char === "'" || char === '"') { quote = char; if (depth === 0) rebuilt += char; continue; }
+      if (char === '(') {
+        if (depth === 0) groupStart = i;
+        depth += 1;
+        continue;
+      }
+      if (char === ')' && depth > 0) {
+        depth -= 1;
+        if (depth === 0) {
+          const inner = term.slice(groupStart + 1, i);
+          // Function-call arguments (query.foo(...), math.bar(...)) are kept verbatim.
+          const isCall = /[A-Za-z0-9_.]$/.test(rebuilt);
+          rebuilt += isCall ? `(${inner})` : `(${stripExpression(inner, queries)})`;
+        }
+        continue;
+      }
+      if (depth === 0) rebuilt += char;
+    }
+    if (queries.some((query) => rebuilt.includes(query))) continue; // unsupported query outside any OR group
+    kept.push(rebuilt.trim());
+  }
+  const live = kept.filter((term) => !/^\(\s*0\s*\)$/.test(term));
+  return live.length > 0 ? live.join(' || ') : '0';
+}
+
 /** 3. Molang: strip alternatives that use queries unsupported in this context. */
-function stripUnsupportedQueries(expression: string, queries: string[]): string | null {
+export function stripUnsupportedQueries(expression: string, queries: string[]): string | null {
   if (!queries.some((query) => expression.includes(query))) return null;
-  const kept = expression
-    .split(/\s*\|\|\s*/)
-    .filter((term) => !queries.some((query) => term.includes(query)));
-  return kept.length > 0 ? kept.join(' || ').trim() : '0';
+  return stripExpression(expression, queries);
 }
 
 function walkMolang(node: unknown, report: PostProcessReport, queries: string[]): void {

@@ -6,7 +6,7 @@ import { generateEggColors } from '@/utils/bedrockIds';
  */
 
 export type MobRigKind = 'flying' | 'quadruped' | 'amorphous' | 'biped';
-export type MobAnimationAliases = Partial<Record<'idle' | 'walk' | 'fly' | 'attack' | 'hurt' | 'death', string>>;
+export type MobAnimationAliases = Partial<Record<'idle' | 'walk' | 'run' | 'fly' | 'attack' | 'hurt' | 'death', string>>;
 
 /**
  * Classifies a mob's body plan from its recovered skeleton ONLY. Name keywords are
@@ -629,7 +629,9 @@ export function generateBlendStates(
       { attack: attacking },
       { hurt: hurtTrigger },
     ],
-    attack: [{ blend_attack_out: 'query.anim_time > 0.5' }],
+    // A one-shot attack hands back when its clip finishes; a looping attack keeps playing while
+    // the mob is still attacking. A fixed 0.5 s cut truncated longer source attacks mid-swing.
+    attack: [{ blend_attack_out: 'query.any_animation_finished || (query.anim_time > 0.5 && !query.is_delayed_attacking)' }],
     hurt: [
       { move: `${hurtExit} && (query.modified_move_speed > 0.1 || query.is_moving)` },
       { default: hurtExit },
@@ -654,6 +656,7 @@ export function generateMobAnimationControllers(
     attack: sourceAliases.attack ?? `animation.${mobId}.attack`,
     hurt: sourceAliases.hurt ?? `animation.${mobId}.hurt`,
     death: sourceAliases.death ?? `animation.${mobId}.death`,
+    run: sourceAliases.run,
   };
   const available = {
     idle: has(clips.idle),
@@ -661,6 +664,7 @@ export function generateMobAnimationControllers(
     attack: has(clips.attack),
     hurt: has(clips.hurt),
     death: has(clips.death),
+    run: has(clips.run) && clips.run !== clips.move && !isFlying,
   };
   // Withheld INVENTED clips leave nothing to drive: the caller skips the file entirely.
   if (!available.idle && !available.move) return '';
@@ -695,7 +699,7 @@ export function generateMobAnimationControllers(
   if (available.attack) {
     states.attack = {
       animations: [clips.attack],
-      transitions: [...deathTransition, { default: 'query.anim_time > 0.5' }],
+      transitions: [...deathTransition, { default: 'query.any_animation_finished || (query.anim_time > 0.5 && !query.is_delayed_attacking)' }],
     };
   }
   if (available.hurt) {
@@ -735,6 +739,28 @@ export function generateMobAnimationControllers(
     routeThroughBlend('default');
     routeThroughBlend('move');
     routeThroughBlend('attack');
+  }
+
+  // A separate run/sprint clip plays while the mob moves with a target (Java mobs switch to their
+  // run cycle when aggressive/chasing); otherwise the walk cycle stays in charge.
+  if (available.run && available.move && states.move) {
+    // Client-side mob contexts cannot read the AI target (query.has_target is stripped by the
+    // post-process from content-log evidence), so the run cycle is selected by gait speed:
+    // modified_move_speed rises with the behaviour speed multiplier Java mobs use when chasing.
+    const running = 'query.modified_move_speed > 0.6';
+    states.run = {
+      animations: [clips.run as string],
+      transitions: [
+        ...deathTransition,
+        { default: 'query.modified_move_speed <= 0.1 && !query.is_moving' },
+        { move: 'query.modified_move_speed > 0.1 && query.modified_move_speed <= 0.5' },
+        ...(available.attack ? [{ attack: 'query.is_delayed_attacking || (query.has_target && query.target_distance < 2.5 && !query.is_moving)' }] : []),
+        ...(available.hurt ? [{ hurt: 'query.hurt_time > 0 && query.hurt_time < 0.35' }] : []),
+      ],
+    };
+    const moveTransitions = states.move.transitions ?? [];
+    const deathCount = deathTransition.length;
+    states.move.transitions = [...moveTransitions.slice(0, deathCount), { run: running }, ...moveTransitions.slice(deathCount)];
   }
 
   // Any transition pointing at a state that was not created is removed, and clips that

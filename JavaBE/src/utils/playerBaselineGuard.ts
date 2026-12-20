@@ -171,10 +171,17 @@ export function guaranteePlayerBaselineWiring(input: {
     const materialsChanged = JSON.stringify(existingMaterials) !== JSON.stringify(materials);
     const texturesChanged = JSON.stringify(existingTextures) !== JSON.stringify(textures);
     const geometryChanged = JSON.stringify(existingGeometry) !== JSON.stringify(geometry);
-    const missingScriptSettings = Number(scripts.scale === undefined) + Number(description.should_update_effects_offscreen === undefined);
+    // should_update_effects_offscreen is a SCRIPTS setting (vanilla player.entity.json keeps it in
+    // scripts). On the description it is rejected by the client: "child 'should_update_effects_offscreen'
+    // not valid here". Move any misplaced copy into scripts.
+    if (description.should_update_effects_offscreen !== undefined) {
+      if (scripts.should_update_effects_offscreen === undefined) scripts.should_update_effects_offscreen = description.should_update_effects_offscreen;
+      delete description.should_update_effects_offscreen;
+    }
+    const missingScriptSettings = Number(scripts.scale === undefined) + Number(scripts.should_update_effects_offscreen === undefined);
     if (scripts.scale === undefined) scripts.scale = VANILLA_PLAYER_SCALE;
-    if (description.should_update_effects_offscreen === undefined) {
-      description.should_update_effects_offscreen = VANILLA_PLAYER_SHOULD_UPDATE_EFFECTS_OFFSCREEN;
+    if (scripts.should_update_effects_offscreen === undefined) {
+      scripts.should_update_effects_offscreen = VANILLA_PLAYER_SHOULD_UPDATE_EFFECTS_OFFSCREEN;
     }
     report.baselineFieldsRestored +=
       Object.keys(VANILLA_PLAYER_MATERIALS).filter((key) => existingMaterials[key] === undefined).length +

@@ -138,7 +138,7 @@ export function auditPlayerRigBones(
     const variantCompatible = present > 0 && new Set(roles).size === 1;
     const sourceParent = sourceParents[sourceBone] ?? null;
     const sourceParentProfile = sourceParent
-      ? java('classic').bones.find((bone) => normalized(bone.name) === normalized(sourceParent)) ?? null
+      ? profiles.javaClassic.bones.find((bone) => normalized(bone.name) === normalized(sourceParent)) ?? null
       : null;
     const bedrockTarget = matches.bedrockClassic;
     const parentRelationship: PlayerRigBoneAudit['parentRelationship'] =

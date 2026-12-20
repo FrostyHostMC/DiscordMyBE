@@ -110,6 +110,8 @@ export function buildPlayerClientEntity(options: {
    */
   controllerDrivenClipIds?: string[];
   templateClipIds?: string[];
+  /** Additive companion clips played inside the same controller state as their main clip. */
+  companionClipIds?: string[];
   /**
    * Geometry identifier for a verified Bedrock-compatible player model. Source-only geometry
    * is not safe to use as a skin rig and is deliberately omitted by the player port.
@@ -327,6 +329,12 @@ export function buildPlayerClientEntity(options: {
     activatedClips.push(trigger.clipId);
   }
 
+  // Additive companions are registered so the controller state that plays their main clip can
+  // resolve them; they have no activation path of their own.
+  for (const clipId of options.companionClipIds ?? []) {
+    register(clipId, safeFileId(clipId.split(/[.:/]+/).pop() ?? clipId) || 'clip');
+  }
+
   // INVENTED template clips (playable mode only) are registered so scripted playback of them
   // resolves too; they ship no controller of their own here.
   for (const clipId of options.templateClipIds ?? []) {
@@ -439,8 +447,9 @@ export function buildPlayerClientEntity(options: {
       `${molangRepairs.length} Molang context repair(s) keep every emitted query valid inside a player client entity. Geometry: ${options.geometryIdentifier || 'geometry.humanoid.custom (vanilla skeleton)'}.`,
   };
 
+  const files: Record<string, string> = { 'entity/player.entity.json': json };
   return {
-    files: { 'entity/player.entity.json': json },
+    files,
     scriptCode: buildPlayerScript(triggers),
     report,
   };
@@ -460,20 +469,23 @@ function buildPlayerScript(triggers: PlayerClipTrigger[]): string {
   const scriptTriggers = triggers.filter((trigger) => trigger.scriptDriven);
   if (scriptTriggers.length === 0) return '';
   const entries = scriptTriggers
-    .map((trigger) => `  { clip: ${JSON.stringify(trigger.clipId)}, concept: ${JSON.stringify(trigger.concept)} },`)
+    .map((trigger) => `  { clip: ${JSON.stringify(trigger.clipId)}, concept: ${JSON.stringify(trigger.concept)}, name: ${JSON.stringify(trigger.shortName.replace(/^ported_/, ''))}${trigger.movementScript ? `, sneaking: ${Boolean(trigger.movementScript.sneaking)}, inWater: ${Boolean(trigger.movementScript.inWater)}` : ''} },`)
     .join('\n');
 
   return `
-import { world } from '@minecraft/server';
+import { world, system } from '@minecraft/server';
 
 const PORTED_CLIPS = [
 ${entries}
 ];
 
-function playPortedClip(entity, entry) {
+function playPortedClip(entity, entry, options) {
   if (!entity || typeof entity.playAnimation !== 'function') return false;
   try {
-    entity.playAnimation(entry.clip, { blendOutTime: 0.15 });
+    entity.playAnimation(entry.clip, options ?? (entry.concept === 'emote'
+      // Java emote layers stop as soon as the player moves; mirror that on Bedrock.
+      ? { blendOutTime: 0.2, stopExpression: 'query.modified_move_speed > 0.1 || query.any_animation_finished' }
+      : { blendOutTime: 0.15 }));
     return true;
   } catch (error) {
     console.warn('[JAVABE-ANIM] Could not activate ' + entry.clip + ': ' + (error instanceof Error ? error.message : String(error)));
@@ -489,5 +501,68 @@ function playConcept(entity, concept) {
 
 world.afterEvents.entityHitEntity.subscribe((event) => playConcept(event.damagingEntity, 'attacking'));
 world.afterEvents.itemUse.subscribe((event) => playConcept(event.source, 'using-item'));
+
+// Movement direction. No client query exposes it on minecraft:player (query.position_delta logs
+// "called without an entity specified"), so the server compares each player's horizontal velocity
+// with the view direction and plays the matching backwards clip in its own animation slot. It stops
+// on the client as soon as the player stops moving, and is cleared when direction flips forward.
+const MOVEMENT_DIRECTION_CLIPS = PORTED_CLIPS.filter((entry) => entry.concept === 'moving-backward');
+const MOVEMENT_DIRECTION_SLOT = 'javabe.movement_direction';
+const movementDirectionState = new Map();
+if (MOVEMENT_DIRECTION_CLIPS.length > 0) {
+  system.runInterval(() => {
+    for (const player of world.getPlayers()) {
+      let pick = null;
+      try {
+        const velocity = player.getVelocity();
+        const view = player.getViewDirection();
+        const speed = Math.hypot(velocity.x, velocity.z);
+        const viewLength = Math.hypot(view.x, view.z) || 1;
+        const backward = speed > 0.03 && (velocity.x * view.x + velocity.z * view.z) / (speed * viewLength) < -0.35;
+        if (backward) {
+          const sneaking = Boolean(player.isSneaking);
+          const inWater = Boolean(player.isInWater) && !player.isSwimming;
+          pick = MOVEMENT_DIRECTION_CLIPS.find((entry) => entry.sneaking === sneaking && entry.inWater === inWater)
+            ?? MOVEMENT_DIRECTION_CLIPS.find((entry) => entry.sneaking === sneaking && !entry.inWater && !inWater)
+            ?? null;
+        }
+      } catch {
+        pick = null;
+      }
+      const previous = movementDirectionState.get(player.id) ?? null;
+      if ((previous?.clip ?? '') === (pick?.clip ?? '')) continue;
+      movementDirectionState.set(player.id, pick);
+      if (pick) {
+        // Third-person only, like every controller-driven ported state: the Java clips drive the
+        // world model, never the first-person arms (stopExpression is evaluated on each client, so
+        // other players still see the clip while the owner's own first-person view stays vanilla).
+        playPortedClip(player, pick, { controller: MOVEMENT_DIRECTION_SLOT, blendOutTime: 0.2, stopExpression: 'query.modified_move_speed < 0.05 || query.is_first_person' });
+      } else if (previous) {
+        // Clear the slot: re-issue the same clip with an immediately-true stop so it blends out.
+        playPortedClip(player, previous, { controller: MOVEMENT_DIRECTION_SLOT, blendOutTime: 0.2, stopExpression: '1.0' });
+      }
+    }
+  }, 2);
+  world.afterEvents.playerLeave.subscribe((event) => movementDirectionState.delete(event.playerId));
+}
+
+// On-demand clips (Java emote keybinds/commands): /scriptevent javabe:emote <name>
+// "/scriptevent javabe:emote list" prints every available name to the player.
+system.afterEvents.scriptEventReceive.subscribe((event) => {
+  if (event.id !== 'javabe:emote') return;
+  const entity = event.sourceEntity;
+  const wanted = String(event.message ?? '').trim().toLowerCase();
+  const emotes = PORTED_CLIPS.filter((entry) => entry.concept === 'emote');
+  if (!wanted || wanted === 'list') {
+    entity?.sendMessage?.('Ported emotes: ' + emotes.map((entry) => entry.name).join(', '));
+    return;
+  }
+  const entry = emotes.find((candidate) => candidate.name === wanted || candidate.clip === wanted);
+  if (!entry) {
+    entity?.sendMessage?.('Unknown emote "' + wanted + '". Try /scriptevent javabe:emote list');
+    return;
+  }
+  playPortedClip(entity, entry);
+});
 `;
 }

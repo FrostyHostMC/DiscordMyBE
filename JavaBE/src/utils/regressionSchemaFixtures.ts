@@ -2355,17 +2355,19 @@ export function measureSeriousPlayerAnimationSourceAdapter(): RegressionFixtureR
     label: 'a standalone Pierced-style resource pack is recognised without bundling the Java framework',
     expected: 'resource-pack contract recognised and canonical locomotion clips mapped',
     actual: JSON.stringify({ profile: standalonePackReport.sourceProfile, mapped: standalonePackReport.mapped, unresolved: standalonePackReport.unresolved }),
-    passed: standalonePackReport.sourceProfile === 'Serious Player Animations resource-pack contract (1.1.x-compatible)' && standalonePackReport.mapped >= 6 && standalonePackReport.unresolved < standalonePackReport.clipsInspected
+    passed: standalonePackReport.sourceProfile === 'Serious Player Animations resource-pack contract (1.1.x-compatible)' && standalonePackReport.mapped >= 5 && standalonePackReport.unresolved < standalonePackReport.clipsInspected
   }, {
     label: 'a partial namespace match is not enough to activate the source adapter',
-    expected: 'incomplete multi-clip signature remains a candidate and does not guess playback',
-    actual: assetOnlyReport.sourceProfileCandidate ?? `${assetOnlyReport.unresolved} unresolved clip(s)`,
-    passed: !assetOnlyReport.sourceProfile && assetOnlyReport.sourceProfileCandidate?.includes('multi-clip signature is incomplete') === true && assetOnlyReport.unresolved === assetOnlyReport.clipsInspected
+    expected: 'incomplete multi-clip signature remains a candidate; no clip is claimed as source-mapped (only universal inferred/on-demand playback)',
+    actual: `${assetOnlyReport.sourceProfileCandidate ?? 'no candidate'}; mapped=${assetOnlyReport.mapped}`,
+    passed: !assetOnlyReport.sourceProfile && assetOnlyReport.sourceProfileCandidate?.includes('multi-clip signature is incomplete') === true &&
+      assetOnlyReport.mapped === 0 &&
+      assetOnlyReport.triggers.every((trigger) => trigger.status !== 'mapped' && !/Serious-Player-Animations/.test(trigger.javaEvidence))
   }, {
     label: 'all source-derived locomotion clips receive exact movement guards',
-    expected: 'six source states mapped, including signed backwards walking',
+    expected: 'five source states mapped; backwards walking resolved from server velocity',
     actual: `${locomotion.length} mapped locomotion trigger(s); backwards=${backwardTrigger?.status ?? 'missing'}`,
-    passed: locomotion.length === 6 && locomotion.every((trigger) => Boolean(trigger.condition)) && backwardTrigger?.status === 'mapped' && Boolean(backwardGuard?.includes('query.position_delta(0)') && backwardGuard.includes('query.position_delta(2)') && backwardGuard.includes('math.cos(query.body_y_rotation + 90.0)'))
+    passed: locomotion.length === 5 && locomotion.every((trigger) => Boolean(trigger.condition)) && backwardTrigger?.scriptDriven === true && backwardTrigger.movementScript?.backward === true
   }, {
     label: 'the extra animation.running definition is not falsely activated',
     expected: 'unreferenced source definition remains unresolved',
@@ -2383,9 +2385,10 @@ export function measureSeriousPlayerAnimationSourceAdapter(): RegressionFixtureR
     passed: controller.controllerIds.length === 2 && controllerDocs.length === 2 && Boolean(baseId && overlayId)
   }, {
     label: 'locomotion and shield states do not compete in the same controller',
-    expected: 'six supported locomotion clips in base; two shield clips in overlay',
+    expected: 'five controller locomotion clips in base (backwards walking is script-driven); two shield clips in overlay',
     actual: `base=${baseStateClips.length}, overlay=${overlayStateClips.length}`,
-    passed: clipNames.filter((name) => !['shield', 'shield_sneak'].includes(name)).every((name) => baseStateClips.includes(`animation.seriousplayeranimations.${name}`)) &&
+    passed: clipNames.filter((name) => !['shield', 'shield_sneak'].includes(name) && !name.includes('backwards')).every((name) => baseStateClips.includes(`animation.seriousplayeranimations.${name}`)) &&
+      clipNames.filter((name) => name.includes('backwards')).every((name) => !baseStateClips.includes(`animation.seriousplayeranimations.${name}`)) &&
       shieldIds.every((id) => overlayStateClips.includes(id)) &&
       shieldIds.every((id) => !baseStateClips.includes(id)) &&
       Boolean(javaRunningTrigger && baseStateClips.includes(javaRunningTrigger.clipId)) &&
@@ -2396,31 +2399,33 @@ export function measureSeriousPlayerAnimationSourceAdapter(): RegressionFixtureR
     actual: JSON.stringify(sourceVariableTranslations.filter((entry) => entry.unresolved.length > 0 || entry.rejected.length > 0)),
     passed: sourceVariableTranslations.every((entry) => entry.unresolved.length === 0 && entry.rejected.length === 0)
   }, {
-    label: 'source body-turn inputs are restored without inventing a walk-speed proxy',
-    expected: 'body-yaw delta and previous body-yaw variables injected; no spa_move_speed variable',
+    label: 'body-turn inputs are injected only when the source turn clips ship (none here), and no walk-speed proxy is invented',
+    expected: 'no spa turn variables (turn_left/turn_right absent); no spa_move_speed variable',
     actual: sourceMovementVariables.filter((name) => hasVariable(name, preAnimation)).join(', ') || 'none',
-    passed: sourceMovementVariables.every((name) => hasVariable(name, preAnimation)) && !hasVariable('spa_move_speed', preAnimation)
+    passed: !sourceMovementVariables.some((name) => hasVariable(name, preAnimation)) && !hasVariable('spa_move_speed', preAnimation)
   }, {
-    label: 'signed position deltas are evaluated only in the player animation controller',
-    expected: 'controller guard uses position_delta; player pre_animation contains no position_delta',
-    actual: backwardGuard ?? 'missing backward controller guard',
-    passed: Boolean(backwardGuard?.includes('query.position_delta(0)') && backwardGuard.includes('query.position_delta(2)')) &&
+    // Live Bedrock content log on minecraft:player: "query.position_delta called without an entity specified".
+    label: 'no player controller or pre_animation uses query.position_delta',
+    expected: 'no position_delta anywhere in player scope',
+    actual: backwardGuard ?? 'no backward controller guard (script-driven)',
+    passed: !backwardGuard &&
+      !Object.values(files).some((content) => typeof content === 'string' && content.includes('query.position_delta')) &&
       !preAnimation.some((statement) => statement.includes('query.position_delta'))
   }, {
-    label: 'forward walk and run preserve the source 0.23 horizontal-speed split',
-    expected: 'walking below 0.23; running above 0.23 while sprinting',
+    label: 'forward walk and run split on sprinting (the source 0.23 threshold sits between walk and sprint speed)',
+    expected: 'walking while moving and not sprinting; running while sprinting',
     actual: `walking=${walkingTrigger?.condition ?? 'missing'}; running=${runningTrigger?.condition ?? 'missing'}`,
-    passed: Boolean(walkingTrigger?.condition?.includes(' < 0.23') && walkingTrigger.condition.includes(' > 0.0') && runningTrigger?.condition?.includes(' > 0.23') && runningTrigger.condition.includes('query.is_sprinting'))
+    passed: Boolean(walkingTrigger?.condition?.includes('!query.is_sprinting') && walkingTrigger.condition.includes('query.modified_move_speed > ') && runningTrigger?.condition?.includes('query.is_sprinting') && !runningTrigger.condition.includes('!query.is_sprinting'))
   }, {
-    label: 'backward locomotion uses the source movement-vector dot product',
-    expected: 'walking_backwards mapped only when signed movement points behind body yaw',
-    actual: backwardTrigger?.condition ?? 'missing',
-    passed: backwardTrigger?.status === 'mapped' && Boolean(backwardTrigger.condition?.includes('query.position_delta(0)') && backwardTrigger.condition.includes('query.position_delta(2)') && backwardTrigger.condition.includes('math.cos(query.body_y_rotation + 90.0)'))
+    label: 'backward locomotion uses the source movement-vector dot product (evaluated by the behaviour script)',
+    expected: 'walking_backwards started from server velocity behind the view direction, not sneaking',
+    actual: JSON.stringify(backwardTrigger?.movementScript ?? null),
+    passed: backwardTrigger?.scriptDriven === true && backwardTrigger.movementScript?.backward === true && backwardTrigger.movementScript.sneaking === false
   }, {
-    label: 'the previous body-yaw variable starts from the source initial value',
-    expected: 'spa_previous_body_yaw initializes to 0.0; horizontal movement is measured in the controller',
-    actual: initialize.filter((statement) => statement.startsWith('variable.spa_previous_body_yaw =')).join(', ') || 'missing',
-    passed: initialize.some((statement) => statement.startsWith('variable.spa_previous_body_yaw = 0.0'))
+    label: 'no unused body-yaw state is initialized when the turn clips are absent',
+    expected: 'no spa_previous_body_yaw initializer',
+    actual: initialize.filter((statement) => statement.startsWith('variable.spa_previous_body_yaw =')).join(', ') || 'none',
+    passed: !initialize.some((statement) => statement.startsWith('variable.spa_previous_body_yaw ='))
   }, {
     label: 'all reconstructed source variables pass the player dependency audit',
     expected: 'zero unresolved player variables',
