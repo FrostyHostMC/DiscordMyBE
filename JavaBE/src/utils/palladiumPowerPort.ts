@@ -1,3 +1,4 @@
+import { resolveJavaSoundEvent } from '@/utils/soundConverter';
 import { liftJavaAbilities } from '@/utils/javaAbilityLift';
 import type { ExtractedZipEntry } from '@/utils/zip';
 import { translateJavaCommand } from '@/utils/javaCommandTranslator';
@@ -33,6 +34,8 @@ interface CompiledAbility {
   icon?: string;
   /** Two-character HUD icon code, set for key-driven abilities shown on the generated ability bar. */
   hud?: string;
+  /** Palladium animation timer: the ability keeps an integer `value` that rises to this maximum while enabled and falls to 0 while not. */
+  timer?: number;
 }
 
 export interface PalladiumPortReport {
@@ -60,7 +63,11 @@ const SUPPORTED_CONDITIONS = new Set([
   'palladium:is_under_water', 'palladium:has_effect', 'palladium:dimension', 'palladium:mod_loaded',
   'palladium:crouching', 'palladium:sprinting', 'palladium:interval', 'palladium:has_power',
   'palladium:action', 'palladium:toggle', 'palladium:activation', 'palladium:held',
-  'jbe:jump_down',
+  'jbe:jump_down', 'palladium:ability_integer_property', 'palladium:animation_timer_ability',
+  'palladium:health', 'palladium:entity_type',
+  'palladium:on_ground', 'palladium:in_water', 'palladium:is_moving', 'palladium:is_fast_flying',
+  'palladium:is_hovering_or_flying', 'palladium:is_hovering_or_levitating', 'palladium:pose', 'palladium:empty_slot',
+  'palladium:experience_level_buyable', 'palladium:scoreboard_score_buyable',
 ]);
 
 const REASON_KEY_DRIVEN = 'needs a custom key press, which Bedrock cannot bind';
@@ -86,6 +93,106 @@ function conditionsSupported(list: unknown[]): boolean {
   });
 }
 
+/** Java vanilla sound event -> Bedrock sound event name. Mod-namespaced sounds keep their id (the sound stage registers them). */
+const ENTITY_SOUND_ACTIONS: Record<string, string> = { ambient: 'say', hurt: 'hurt', death: 'death', step: 'step' };
+function bedrockSoundName(sound: string): { name: string; approximate: boolean } {
+  const ns = sound.includes(':') ? sound.split(':')[0] : 'minecraft';
+  if (ns !== 'minecraft') return { name: sound, approximate: false };
+  const id = sound.replace(/^minecraft:/, '');
+  const mapped = resolveJavaSoundEvent(id);
+  if (mapped) return { name: mapped.replace(/\//g, '.').replace(/_\d+$/, ''), approximate: false };
+  const m = /^entity\.([a-z_]+)\.(ambient|hurt|death|step)$/.exec(id);
+  if (m) return { name: `mob.${m[1]}.${ENTITY_SOUND_ACTIONS[m[2]]}`, approximate: true };
+  return { name: id, approximate: true };
+}
+
+/** Java particle -> Bedrock particle identifier (each identifier checked against the bedrock-samples resource pack). */
+const JAVA_PARTICLE_TO_BEDROCK: Record<string, string> = {
+  snowflake: 'minecraft:snowflake_particle', heart: 'minecraft:heart_particle', happy_villager: 'minecraft:villager_happy',
+  angry_villager: 'minecraft:villager_angry', crit: 'minecraft:basic_crit_particle', flame: 'minecraft:basic_flame_particle',
+  smoke: 'minecraft:basic_smoke_particle', large_smoke: 'minecraft:basic_smoke_particle', lava: 'minecraft:lava_particle',
+  note: 'minecraft:note_particle', soul: 'minecraft:soul_particle', totem_of_undying: 'minecraft:totem_particle',
+  glow: 'minecraft:glow_particle', white_smoke: 'minecraft:white_smoke_particle', sneeze: 'minecraft:sneeze',
+  electric_spark: 'minecraft:electric_spark_particle', splash: 'minecraft:water_splash_particle',
+  explosion: 'minecraft:large_explosion', explosion_emitter: 'minecraft:huge_explosion_emitter',
+  dragon_breath: 'minecraft:dragon_breath_fire', enchant: 'minecraft:enchanting_table_particle',
+  enchanted_hit: 'minecraft:magic_critical_hit_emitter', effect: 'minecraft:mobspell_emitter', witch: 'minecraft:witchspell_emitter',
+  end_rod: 'minecraft:endrod', portal: 'minecraft:basic_portal_particle', bubble: 'minecraft:basic_bubble_particle',
+  dripping_honey: 'minecraft:honey_drip_particle', soul_fire_flame: 'minecraft:soul_particle',
+};
+function bedrockParticle(id: string): string | null {
+  const ns = id.includes(':') ? id.split(':')[0] : 'minecraft';
+  const path = id.replace(/^[^:]*:/, '');
+  return ns === 'minecraft' ? (JAVA_PARTICLE_TO_BEDROCK[path] ?? null) : id;
+}
+
+/** Abilities Palladium-style mods describe by shape (numeric fields), ported through Script API natives and effects. */
+function applyGenericAbility(type: string, ability: Json, compiled: CompiledAbility, report: PalladiumPortReport, name: string): boolean {
+  const num = (...keys: string[]): number | null => {
+    for (const k of keys) { const v = Number(ability[k]); if (ability[k] !== undefined && ability[k] !== null && Number.isFinite(v)) return v; }
+    return null;
+  };
+  const approx = (text: string) => report.approximated.push({ ability: name, note: text });
+  const bare = type.replace(/^[^:]*:/, '');
+  if (bare === 'healing') {
+    compiled.tick = [`#heal ${num('amount') ?? 1} ${Math.max(1, Math.round(num('frequency') ?? 20))}`];
+    return true;
+  }
+  if (bare === 'size' && num('scale') !== null) {
+    compiled.first = [`#scale ${Math.min(16, Math.max(0.1, num('scale') as number))}`];
+    compiled.last = ['#scale 1'];
+    approx(`size ${num('scale')} applied through the scale component (hit-box and camera follow the engine's own scaling)`);
+    return true;
+  }
+  if (bare === 'restrict_slots') {
+    const slots = strings(ability.slots).filter((slot) => ['head', 'chest', 'legs', 'feet', 'offhand'].includes(slot));
+    if (slots.length === 0) return false;
+    compiled.tick = [`#restrict ${slots.join(' ')}`];
+    const extra = strings(ability.slots).length - slots.length;
+    if (extra > 0) approx(`${extra} modded equipment slot(s) (trinkets/curios) do not exist in Bedrock and are ignored`);
+    return true;
+  }
+  if (bare === 'invisibility') { compiled.effects.push({ effect: 'invisibility', level: 0, note: 'invisibility ability granted as the Invisibility effect' }); return true; }
+  if (/fire_immunity$/.test(bare)) { compiled.effects.push({ effect: 'fire_resistance', level: 0, note: 'fire immunity granted as Fire Resistance' }); return true; }
+  if (/(^|_)invulnerable$/.test(bare)) { compiled.effects.push({ effect: 'resistance', level: 4, note: 'invulnerability granted as Resistance 5' }); return true; }
+  if (bare === 'screenshake') {
+    const intensity = Math.min(4, Math.max(0.1, ((num('vertical_intensity') ?? 1) + (num('horizontal_intensity') ?? 1)) / 4));
+    const seconds = Math.max(0.1, (num('duration') ?? 10) / 20);
+    compiled.first = [`camerashake add @s ${intensity.toFixed(2)} ${seconds.toFixed(2)} positional`];
+    return true;
+  }
+  if (/projectile$/.test(bare) || bare === 'shoot') {
+    const speed = num('velocity', 'speed') ?? 1.5;
+    const data = asRecord(ability.entity_data) ?? {};
+    const fiery = data.ExplosionBlockInteraction !== undefined || Number(data.ExplosionPower) > 0 || data.Fire === true;
+    compiled.first = [`#shoot ${speed} ${fiery ? 1 : 0}`];
+    approx(`projectile fired as a vanilla ${fiery ? 'fireball' : 'arrow'} (the mod's projectile entity is not carried)`);
+    return true;
+  }
+  if (bare === 'energy_beam') {
+    const range = Math.max(1, num('max_distance') ?? 16);
+    const damage = num('damage') ?? 0;
+    compiled.tick = [`#beam ${range} 3 minecraft:electric_spark_particle`];
+    if (damage > 0) compiled.tick.push(`#beamdmg ${range} ${damage}`);
+    approx('energy beam drawn as a particle line with ray damage (the beam texture is not carried)');
+    return true;
+  }
+  const knock = num('knockback');
+  const radius = num('radius');
+  if (radius !== null && knock !== null && num('damage') === null) {
+    compiled.first = [`#blast ${radius} ${knock} 0`];
+    return true;
+  }
+  const motion = num('motion', 'motion_strength', 'boost_strength');
+  if (motion !== null && motion > 0) {
+    if (/dash|leap|jump|bounce|roll/.test(bare)) compiled.first = [`#launch ${motion} ${num('y_motion_boost') ?? 0.4}`];
+    else compiled.tick = [`#launch ${(motion * 0.15).toFixed(3)} 0`];
+    approx(`${bare} motion ${motion} applied as an impulse along the view direction`);
+    return true;
+  }
+  return false;
+}
+
 function translateAll(cmds: string[], report: PalladiumPortReport): string[] {
   const out: string[] = [];
   for (const cmd of cmds) {
@@ -97,31 +204,55 @@ function translateAll(cmds: string[], report: PalladiumPortReport): string[] {
 }
 
 function approximateAttribute(ability: Json): { effect: string; level: number; note: string } | null {
-  const attribute = String(ability.attribute ?? '').replace(/^minecraft:/, '').replace(/^generic\./, '');
+  const full = String(ability.attribute ?? '').replace(/^minecraft:/, '');
+  const attribute = full.replace(/^generic\./, '').replace(/^[a-z_]+:/, '');
   const amount = Number(ability.amount);
   const operation = Number(ability.operation ?? 0);
-  if (!Number.isFinite(amount) || amount <= 0) return null;
-  if (attribute === 'attack_damage' && operation === 0) {
-    const level = Math.max(0, Math.round(amount / 3) - 1);
-    return { effect: 'strength', level, note: `+${amount} attack damage approximated as Strength ${level + 1} (Bedrock cannot add a raw attribute modifier)` };
+  if (!Number.isFinite(amount) || amount === 0) return null;
+  const up = amount > 0;
+  const lvl = (n: number) => Math.max(0, Math.min(9, Math.round(n) - 1));
+  const out = (effect: string, level: number, note: string) => ({ effect, level, note: `${note} approximated as ${effect.replace(/_/g, ' ')} ${level + 1} (Bedrock cannot add a raw attribute modifier)` });
+  switch (attribute) {
+    case 'attack_damage':
+      return up ? out('strength', lvl(amount / 3), `+${amount} attack damage`) : out('weakness', lvl(Math.abs(amount) / 4), `${amount} attack damage`);
+    case 'max_health':
+      return up ? out('health_boost', lvl(amount / 4), `+${amount} max health`) : null;
+    case 'movement_speed': {
+      // Addition adds to the 0.1 base speed; multiply operations are fractions of it. Speed/Slowness change it by 20% / 15% per level.
+      const fraction = operation === 0 ? amount / 0.1 : amount;
+      return up ? out('speed', lvl(fraction / 0.2), `+${Math.round(fraction * 100)}% movement speed`) : out('slowness', lvl(Math.abs(fraction) / 0.15), `${Math.round(fraction * 100)}% movement speed`);
+    }
+    case 'armor':
+    case 'armor_toughness':
+    case 'knockback_resistance': {
+      // Each armor point blocks about 4% of damage; Resistance blocks 20% per level (capped at level 5).
+      const reduction = attribute === 'armor' ? amount * 0.04 : attribute === 'armor_toughness' ? amount * 0.02 : amount * 0.5;
+      if (!up || reduction < 0.1) return null;
+      return out('resistance', Math.min(4, lvl(reduction / 0.2)), `+${amount} ${attribute.replace(/_/g, ' ')}`);
+    }
+    case 'jump_power':
+    case 'leaping':
+      return up ? out('jump_boost', lvl(amount / 0.1), `+${amount} jump height`) : null;
+    case 'fall_resistance':
+      return up ? out('slow_falling', 0, `+${amount} fall resistance`) : null;
+    case 'swim_speed':
+      return up ? out('dolphins_grace', 0, `+${amount} swim speed`) : null;
+    case 'destroy_speed':
+      return up ? out('haste', lvl(amount / 0.2), `+${amount} mining speed`) : null;
+    default:
+      return null;
   }
-  if (attribute === 'max_health' && operation === 0) {
-    const level = Math.max(0, Math.round(amount / 4) - 1);
-    return { effect: 'health_boost', level, note: `+${amount} max health approximated as Health Boost ${level + 1}` };
-  }
-  if (attribute === 'movement_speed' && (operation === 1 || operation === 2)) {
-    const level = Math.max(0, Math.round(amount / 0.2) - 1);
-    return { effect: 'speed', level, note: `+${Math.round(amount * 100)}% movement speed approximated as Speed ${level + 1}` };
-  }
-  return null;
 }
 
-function effectFromImmunity(ability: Json): { effect: string; level: number; note: string } | null {
+function effectsFromImmunity(ability: Json): Array<{ effect: string; level: number; note: string }> {
   const sources = strings(ability.damage_sources).map((s) => s.toLowerCase());
-  if (sources.some((s) => /fire|lava|burn/.test(s))) {
-    return { effect: 'fire_resistance', level: 0, note: 'fire damage immunity approximated as Fire Resistance' };
-  }
-  return null;
+  const out: Array<{ effect: string; level: number; note: string }> = [];
+  const has = (re: RegExp) => sources.some((s) => re.test(s));
+  if (has(/fire|lava|burn/)) out.push({ effect: 'fire_resistance', level: 0, note: 'fire damage immunity approximated as Fire Resistance' });
+  if (has(/fall|fly_into_wall|kinetic/)) out.push({ effect: 'slow_falling', level: 0, note: 'fall damage immunity approximated as Slow Falling' });
+  if (has(/drown/)) out.push({ effect: 'water_breathing', level: 0, note: 'drowning immunity approximated as Water Breathing' });
+  if (has(/explosion|projectile|arrow|magic/)) out.push({ effect: 'resistance', level: 1, note: 'explosion/projectile immunity approximated as Resistance 2 (partial, Bedrock cannot filter by damage source)' });
+  return out;
 }
 
 /** Bedrock inputs a script can actually observe, offered to the user for every key-driven ability. */
@@ -335,16 +466,58 @@ export function portPalladiumPowers(entries: ExtractedZipEntry[], keyMappings: R
             ? ['tag @s add jbe_caster', ...inner, 'tag @s remove jbe_caster']
             : inner.map((c) => c.replace(',tag=!jbe_caster', ''));
         }
+      } else if (/damage$/.test(type) && Number.isFinite(Number(ability.damage)) && Number.isFinite(Number(ability.radius))) {
+        const radius = Math.max(1, Math.round(Number(ability.radius) || 3));
+        const amount = Math.max(0, Number(ability.damage));
+        const exclusion = typeof ability.tag_ex === 'string' ? String(ability.tag_ex).replace(/[^A-Za-z0-9_.-]/g, '') : '';
+        const filter = `r=${radius},tag=!jbe_caster${exclusion ? `,tag=!${exclusion}` : ''}`;
+        compiled.tick = ['tag @s add jbe_caster', `damage @e[${filter}] ${amount} entity_attack`, 'tag @s remove jbe_caster'];
+        if (Number(ability.fire_seconds) > 0) compiled.tick.push(`#ignite ${radius} ${Number(ability.fire_seconds)}`);
+      } else if (type === 'palladium:particles' && typeof ability.particle === 'string') {
+        const particle = bedrockParticle(ability.particle);
+        if (!particle) { note(`particle ${ability.particle} has no verified Bedrock particle`); continue; }
+        compiled.tick = [`#particle ${particle}`];
+      } else if (/(^|[:_])explosion$/.test(type) && Number.isFinite(Number(ability.strength))) {
+        compiled.first = [`#explode ${Math.min(10, Math.max(0, Number(ability.strength)))} ${ability.causes_fire === true ? 1 : 0}`];
+      } else if (applyGenericAbility(type, ability, compiled, report, name)) {
+        // handled by the shape-based rules above
       } else if (type === 'palladium:attribute_modifier') {
-        const effect = approximateAttribute(ability);
-        if (!effect) { note('attribute modifier with no Bedrock effect equivalent'); continue; }
-        compiled.effects.push(effect);
-        report.approximated.push({ ability: name, note: effect.note });
+        const attributeId = String(ability.attribute ?? '');
+        const amount = Number(ability.amount);
+        if (/(flight|levitation)_speed$|heroic_flight/.test(attributeId) && Number.isFinite(amount) && amount > 0) {
+          compiled.tick = [`#fly ${Math.min(4, amount)}`];
+          report.approximated.push({ ability: name, note: `${attributeId.replace(/^[^:]*:/, '')} ${amount} approximated as script flight: hold jump to rise and glide along the view direction` });
+        } else if (/step_height/.test(attributeId) && Number.isFinite(amount) && amount > 0) {
+          compiled.tick = [`#step ${Math.min(4, amount)}`];
+          report.approximated.push({ ability: name, note: `step height +${amount} approximated by a small hop when walking into a ledge` });
+        } else {
+          const effect = approximateAttribute(ability);
+          if (!effect) { note('attribute modifier with no Bedrock effect equivalent'); continue; }
+          compiled.effects.push(effect);
+          report.approximated.push({ ability: name, note: effect.note });
+        }
       } else if (type === 'palladium:damage_immunity') {
-        const effect = effectFromImmunity(ability);
-        if (!effect) { note('damage immunity to a source Bedrock cannot grant'); continue; }
-        compiled.effects.push(effect);
-        report.approximated.push({ ability: name, note: effect.note });
+        const granted = effectsFromImmunity(ability);
+        if (granted.length === 0) { note('damage immunity to a source Bedrock cannot grant'); continue; }
+        for (const effect of granted) { compiled.effects.push(effect); report.approximated.push({ ability: name, note: effect.note }); }
+      } else if (/animation_timer/.test(type)) {
+        // The timer's `value` property is read by ability_integer_property conditions; the animation it
+        // drives is handled by the resource-pack stages.
+        compiled.timer = Math.max(1, Math.round(Number(ability.max_value) || 10));
+      } else if (type === 'palladium:play_sound') {
+        const sound = typeof ability.sound === 'string' ? ability.sound : '';
+        if (!sound) { note('play_sound ability names no sound'); continue; }
+        const volume = Number.isFinite(Number(ability.volume)) ? Number(ability.volume) : 1;
+        const pitch = Number.isFinite(Number(ability.pitch)) ? Number(ability.pitch) : 1;
+        // Java: playsound <sound> <source> <targets> <pos> <volume> <pitch>; the command translator maps
+        // the sound id onto the Bedrock sound it resolves to.
+        const bedrockSound = bedrockSoundName(sound);
+        if (bedrockSound.approximate) report.approximated.push({ ability: name, note: `vanilla sound ${sound} played as ${bedrockSound.name} (name rule, not checked against Bedrock's sound list)` });
+        compiled.first = translateAll([`playsound ${bedrockSound.name} master @a ~ ~ ~ ${volume} ${pitch}`], report);
+        if (compiled.first.length === 0) { note(`sound ${sound} has no Bedrock sound it can be mapped to`); continue; }
+        if (ability.looping === true) {
+          report.approximated.push({ ability: name, note: `looping sound ${sound} plays once when the ability starts (Bedrock cannot hold a looping sound to an ability)` });
+        }
       } else if (type === 'palladium:dummy') {
         // Pure state holder: other abilities read it through ability_enabled / ability_unlocked.
       } else if (ALWAYS_ON.has(type)) {
@@ -524,6 +697,10 @@ function palHolding(player, slot, item) {
 function palScore(player, objective) {
   try { const o = palWorld.scoreboard.getObjective(objective); const v = o ? o.getScore(player) : undefined; return v === undefined ? 0 : v; } catch (e) { return 0; }
 }
+function palOther(player, c, st) {
+  const pid = c.power && c.power !== 'null' ? c.power : st.pid;
+  return pid === st.pid ? st : palState.get(player.id + '|' + pid);
+}
 function palCond(player, c, st) {
   switch (c.type) {
     case 'palladium:has_tag': return player.hasTag(c.tag);
@@ -532,8 +709,12 @@ function palCond(player, c, st) {
     case 'palladium:or': return (c.conditions || []).some((x) => palCond(player, x, st));
     case 'palladium:objective_score': { const s = palScore(player, c.objective); return s >= (c.min_score === undefined ? -2147483648 : c.min_score) && s <= (c.max_score === undefined ? 2147483647 : c.max_score); }
     case 'palladium:item_in_slot': return palHolding(player, c.slot || 'mainhand', palPath(c.item && c.item.item));
-    case 'palladium:ability_enabled': return !!st.enabled[c.ability];
-    case 'palladium:ability_unlocked': return !!st.unlocked[c.ability];
+    case 'palladium:ability_enabled': { const o = palOther(player, c, st); return !!(o && o.enabled[c.ability]); }
+    case 'palladium:ability_unlocked': { const o = palOther(player, c, st); return !!(o && o.unlocked[c.ability]); }
+    case 'palladium:health': { try { const h = player.getComponent('minecraft:health'); const v = h ? h.currentValue : 20; return v >= (c.min_health === undefined ? -1e9 : Number(c.min_health)) && v <= (c.max_health === undefined ? 1e9 : Number(c.max_health)); } catch (e) { return false; } }
+    case 'palladium:entity_type': return palPath(player.typeId) === palPath(c.entity_type);
+    case 'palladium:animation_timer_ability':
+    case 'palladium:ability_integer_property': { const o = palOther(player, c, st); const v = (o && o.v && o.v[c.ability]) || 0; return v >= (c.min === undefined ? -2147483648 : Number(c.min)) && v <= (c.max === undefined ? 2147483647 : Number(c.max)); }
     case 'palladium:is_under_water': return !!player.isInWater;
     case 'palladium:has_effect': { try { return !!player.getEffect(String(c.effect).replace(/^minecraft:/, '')); } catch (e) { return false; } }
     case 'palladium:dimension': return palPath(player.dimension.id) === palPath(c.dimension);
@@ -542,6 +723,15 @@ function palCond(player, c, st) {
     case 'palladium:has_power': { const target = PALLADIUM.powers.find((p) => p.id === c.power); return !!target && palActive(player, target); }
     case 'palladium:action': case 'palladium:toggle': case 'palladium:activation': case 'palladium:held': return palKey(player, c, st);
     case 'jbe:jump_down': { const i = palInputs.get(player.id) || {}; return !!i.jumpDown; }
+    case 'palladium:on_ground': return !!player.isOnGround;
+    case 'palladium:in_water': return !!player.isInWater;
+    case 'palladium:is_moving': { try { const v = player.getVelocity(); return Math.abs(v.x) + Math.abs(v.z) > 0.01; } catch (e) { return false; } }
+    case 'palladium:is_fast_flying': return !!player.isGliding;
+    case 'palladium:is_hovering_or_flying': case 'palladium:is_hovering_or_levitating': return !!(player.isFlying || player.isGliding);
+    case 'palladium:pose': { const p = String(c.pose || '').toLowerCase(); if (p === 'swimming') return !!player.isSwimming; if (p === 'crouching' || p === 'sneaking') return !!player.isSneaking; if (p === 'sleeping') return !!player.isSleeping; if (p === 'fall_flying') return !!player.isGliding; return false; }
+    case 'palladium:empty_slot': { try { const eq = player.getComponent('minecraft:equippable'); return !(eq && eq.getEquipment(PAL_SLOTS[c.slot || 'mainhand'] || PalSlot.Mainhand)); } catch (e) { return false; } }
+    case 'palladium:experience_level_buyable': return (player.level || 0) >= (Number(c.xp_level) || 0);
+    case 'palladium:scoreboard_score_buyable': return palScore(player, c.objective) >= (Number(c.score) || 0);
     case 'palladium:crouching': return !!player.isSneaking;
     case 'palladium:sprinting': return !!player.isSprinting;
     default: return false;
@@ -559,6 +749,60 @@ function palNative(player, cmd) {
       const at = { x: h.x + v.x * d, y: h.y - 0.2 + v.y * d, z: h.z + v.z * d };
       try { player.dimension.spawnParticle(id, at); } catch (e) { if (id === 'minecraft:basic_flame_particle') break; id = 'minecraft:basic_flame_particle'; try { player.dimension.spawnParticle(id, at); } catch (e2) { break; } }
     }
+  } else if (a[0] === '#particle') {
+    try { const l = player.location; player.dimension.spawnParticle(a[1], { x: l.x, y: l.y + 1, z: l.z }); } catch (e) {}
+  } else if (a[0] === '#explode') {
+    try { player.dimension.createExplosion(player.location, Number(a[1]) || 1, { causesFire: a[2] === '1', breaksBlocks: true, source: player }); } catch (e) {}
+  } else if (a[0] === '#heal') {
+    const f = Math.max(1, Number(a[2]) || 20);
+    if (palSystem.currentTick % f === 0) { try { const h = player.getComponent('minecraft:health'); h.setCurrentValue(Math.min(h.effectiveMax, h.currentValue + (Number(a[1]) || 1))); } catch (e) {} }
+  } else if (a[0] === '#blast') {
+    const r = Number(a[1]) || 4; const k = Number(a[2]) || 1; const d = Number(a[3]) || 0; const o = player.location;
+    for (const t of player.dimension.getEntities({ location: o, maxDistance: r })) {
+      if (t.id === player.id) continue;
+      const dx = t.location.x - o.x; const dz = t.location.z - o.z; const len = Math.hypot(dx, dz) || 1;
+      try { t.applyKnockback(dx / len, dz / len, k, 0.4); } catch (e) { try { t.applyKnockback({ x: dx / len, z: dz / len }, k, 0.4); } catch (e2) {} }
+      if (d > 0) { try { t.applyDamage(d, { cause: 'entityAttack', damagingEntity: player }); } catch (e) {} }
+    }
+  } else if (a[0] === '#ignite') {
+    for (const t of player.dimension.getEntities({ location: player.location, maxDistance: Number(a[1]) || 3 })) { if (t.id !== player.id) { try { t.setOnFire(Number(a[2]) || 3, true); } catch (e) {} } }
+  } else if (a[0] === '#shoot') {
+    try {
+      const s = Number(a[1]) || 1.5; const v = player.getViewDirection(); const h = player.getHeadLocation();
+      const p = player.dimension.spawnEntity(a[2] === '1' ? 'minecraft:small_fireball' : 'minecraft:arrow', { x: h.x + v.x, y: h.y + v.y - 0.1, z: h.z + v.z });
+      const c = p.getComponent('minecraft:projectile');
+      if (c) { try { c.owner = player; } catch (e) {} c.shoot({ x: v.x * s, y: v.y * s, z: v.z * s }); } else { p.applyImpulse({ x: v.x * s, y: v.y * s, z: v.z * s }); }
+    } catch (e) {}
+  } else if (a[0] === '#beamdmg') {
+    try { for (const hit of player.getEntitiesFromViewDirection({ maxDistance: Number(a[1]) || 16 })) { if (hit.entity.id !== player.id) hit.entity.applyDamage(Number(a[2]) || 1, { cause: 'entityAttack', damagingEntity: player }); } } catch (e) {}
+  } else if (a[0] === '#scale') {
+    try { player.getComponent('minecraft:scale').value = Number(a[1]) || 1; } catch (e) {}
+  } else if (a[0] === '#restrict') {
+    try {
+      const eq = player.getComponent('minecraft:equippable'); const inv = player.getComponent('minecraft:inventory').container;
+      for (const slot of a.slice(1)) {
+        const st = eq.getEquipment(PAL_SLOTS[slot]);
+        if (st) { eq.setEquipment(PAL_SLOTS[slot], undefined); const left = inv.addItem(st); if (left) player.dimension.spawnItem(left, player.location); }
+      }
+    } catch (e) {}
+  } else if (a[0] === '#fly') {
+    try {
+      const sp = Number(a[1]) || 0.5; const v = player.getViewDirection();
+      if (player.isJumping) player.applyImpulse({ x: v.x * sp * 0.12, y: 0.1 + sp * 0.04, z: v.z * sp * 0.12 });
+      player.addEffect('slow_falling', 10, { amplifier: 0, showParticles: false });
+    } catch (e) {}
+  } else if (a[0] === '#step') {
+    try {
+      if (player.isOnGround) {
+        const vel = player.getVelocity();
+        if (Math.abs(vel.x) + Math.abs(vel.z) > 0.02) {
+          const l = player.location; const n = Math.hypot(vel.x, vel.z) || 1;
+          const bx = Math.floor(l.x + (vel.x / n) * 0.7); const bz = Math.floor(l.z + (vel.z / n) * 0.7); const by = Math.floor(l.y);
+          const d = player.dimension; const b = d.getBlock({ x: bx, y: by, z: bz }); const up = d.getBlock({ x: bx, y: by + 1, z: bz });
+          if (b && !b.isAir && !b.isLiquid && up && up.isAir) player.applyImpulse({ x: 0, y: 0.3 + 0.1 * Math.min(3, Number(a[1]) || 1), z: 0 });
+        }
+      }
+    } catch (e) {}
   } else if (a[0] === '#sound') {
     if (palSystem.currentTick % (Number(a[2]) || 40) === 0) player.runCommand('playsound ' + a[1] + ' @a ~ ~ ~ 1 1');
   }
@@ -585,7 +829,7 @@ function palTick(player) {
     const active = palActive(player, power);
     if (!active && !st) continue;
     if (!st) {
-      st = { enabled: {}, unlocked: {}, k: {}, pid: power.id }; palState.set(key, st);
+      st = { enabled: {}, unlocked: {}, k: {}, v: {}, pid: power.id }; palState.set(key, st);
       for (const a of power.abilities) { const info = PAL_KEYLABELS[power.id + '#' + a.name]; if (info) { try { player.sendMessage('§e[Power] ' + info.label + ': ' + info.trigger); } catch (e) {} } }
     }
     for (let pass = 0; pass < 2; pass++) {
@@ -595,6 +839,9 @@ function palTick(player) {
         st.cur = a.name;
         st.enabled[a.name] = unlocked && a.enable.every((c) => palCond(player, c, st));
       }
+    }
+    for (const a of power.abilities) {
+      if (a.timer) { const cur = st.v[a.name] || 0; st.v[a.name] = st.enabled[a.name] ? Math.min(a.timer, cur + 1) : Math.max(0, cur - 1); }
     }
     for (const a of power.abilities) {
       const on = st.enabled[a.name]; const was = !!st['was:' + a.name];

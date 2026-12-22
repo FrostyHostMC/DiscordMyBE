@@ -6,6 +6,8 @@ import {
 import { normaliseOwnerKey, ownerFromClipId } from '@/utils/geckolibImporter';
 import { extractBbModelAnimations } from '@/utils/bbmodelImporter';
 import { parseRelaxedJson } from '@/utils/relaxedJson';
+import { cemPartIndex } from '@/utils/optifineCemImporter';
+import { translateCemAnimations } from '@/utils/optifineAnimationImporter';
 import {
   runUniversalAnimationDiscovery,
   type UniversalAnimationDiscoveryReport,
@@ -145,6 +147,45 @@ export function importAdditionalAnimationSources(
   stats.filesDiscovered += discoveryReport.animationDocumentsFound;
   stats.filesParsed += discoveryReport.animationDocumentsFound;
   stats.controllersReported += discoveryReport.controllersDiscovered.length;
+
+  // OptiFine / EMF entity models: `animations` expressions live in the .jem and in the .jpm
+  // part files it references. Each model's expressions become one Bedrock clip for its mob.
+  const cemByPath = new Map<string, ExtractedZipEntry>();
+  for (const entry of entries ?? []) cemByPath.set(entry.path.replace(/\\/g, '/').toLowerCase(), entry);
+  for (const entry of entries ?? []) {
+    const path = entry.path.replace(/\\/g, '/');
+    if (!/\/optifine\/cem\/.+\.jem$/i.test(path) || entry.data.length > 6_000_000) continue;
+    const doc = parseRelaxedJson(decoder.decode(entry.data)) as Record<string, unknown> | null;
+    if (!doc || !Array.isArray(doc.models)) continue;
+    const lists: unknown[] = [];
+    const folder = path.slice(0, path.lastIndexOf('/') + 1);
+    for (const model of doc.models as Array<Record<string, unknown>>) {
+      if (Array.isArray(model?.animations)) lists.push(model.animations);
+      if (typeof model?.model === 'string') {
+        const ref = cemByPath.get((folder + model.model).toLowerCase());
+        const referenced = ref ? (parseRelaxedJson(decoder.decode(ref.data)) as Record<string, unknown> | null) : null;
+        if (referenced && Array.isArray(referenced.animations)) lists.push(referenced.animations);
+      }
+    }
+    if (Array.isArray(doc.animations)) lists.push(doc.animations);
+    if (lists.length === 0) continue;
+    stats.filesDiscovered += 1;
+    const owner = normaliseOwnerKey((path.split('/').pop() ?? '').replace(/\.jem$/i, ''));
+    const result = translateCemAnimations(lists, cemPartIndex(doc));
+    if (!result.clip) {
+      logLine(`[ANIMATION] OptiFine model "${path}": ${result.statements} animation statement(s) produced no bone channel — reported, not carried.`);
+      continue;
+    }
+    stats.filesParsed += 1;
+    formats.add('optifine-cem');
+    const clipId = `animation.${owner}.cem`;
+    remember(owner, clipId, result.clip, path, clipId);
+    stats.channels += result.channels;
+    logLine(
+      `[ANIMATION] OptiFine model "${path}" -> 1 clip, ${result.channels} channel(s) from ${result.statements} statement(s)${result.dropped ? `, ${result.dropped} dropped` : ''}.`,
+    );
+    for (const note of result.notes.slice(0, 4)) logLine(`[ANIMATION:CEM] ${owner}: ${note}`);
+  }
 
   for (const entry of entries ?? []) {
     const path = entry.path.replace(/\\/g, '/');

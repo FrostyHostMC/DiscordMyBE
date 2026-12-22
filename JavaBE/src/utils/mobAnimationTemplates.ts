@@ -855,6 +855,14 @@ export function generateMobClientEntity(
     ? boundControllers
     : includeGeneralController ? ['ctrl'] : [];
 
+  // An OptiFine entity-model clip (`*.cem`) is a per-frame rig script, not a state: it plays
+  // all the time, so it is animated directly instead of through the idle/move state machine.
+  for (const animationId of importedAnimationIds) {
+    if (animationId && /\.cem$/.test(animationId) && animMap[animationId] && !animScripts.includes(animationId)) {
+      animScripts.push(animationId);
+    }
+  }
+
   const clientEntity = {
     format_version: '1.10.0',
     'minecraft:client_entity': {

@@ -201,6 +201,8 @@ export interface ItemClassification {
   declaredDamage?: number;
   /** Durability the item's own definition or tier document declares (never inferred). */
   declaredDurability?: number;
+  /** Plain properties (stack size, rarity, fire resistance) the item's own definition declares. */
+  declaredProperties?: { maxStackSize?: number; rarity?: 'common' | 'uncommon' | 'rare' | 'epic'; fireResistant?: boolean };
   /** Entity this item spawns, when the role is a spawn egg. */
   entityLink?: string;
   /** Bedrock projectile the source projectile maps to, when one could be recovered. */

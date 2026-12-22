@@ -120,6 +120,7 @@ function jointPivot(name: string, cubes: IRCube[], centerY: number): [number, nu
 interface Entry {
   name: string;
   raw: string;
+  parentHint?: string;
   cubes: IRCube[];
   pivot?: [number, number, number];
   bounds: Bounds | null;
@@ -171,6 +172,7 @@ export function buildSourceBoneGraph(groups: SourceBoneGroup[]): SourceBoneGraph
     entries.push({
       name,
       raw: (group.name || '').trim(),
+      parentHint: group.parentHint,
       cubes: group.cubes,
       pivot: group.pivot,
       bounds: boundsOf(group.cubes),
@@ -201,7 +203,7 @@ export function buildSourceBoneGraph(groups: SourceBoneGroup[]): SourceBoneGraph
     const hint = (entry.parentHint ?? '').trim();
     if (!hint) continue;
     const resolved =
-      byName.get(hint) ??
+      byName.get(hint)?.name ??
       byCanonical.get(hint.toLowerCase().replace(/[^a-z0-9]/g, ''));
     if (resolved && resolved !== entry.name && !wouldCycle(entry.name, resolved)) {
       entry.parent = resolved;

@@ -539,6 +539,13 @@ export function createPackFiles(name: string, id: string, description: string, m
         value: it.name
       }
     };
+    // Plain properties the source item definition itself declared are carried over verbatim.
+    const declaredProps = it.classification?.declaredProperties;
+    if (declaredProps && !isBlock) {
+      if (declaredProps.maxStackSize !== undefined) components['minecraft:max_stack_size'] = declaredProps.maxStackSize;
+      if (declaredProps.rarity) components['minecraft:rarity'] = declaredProps.rarity;
+      if (declaredProps.fireResistant) components['minecraft:fire_resistant'] = {};
+    }
     if (isBlock) {
       components['minecraft:block_placer'] = {
         block: itemIdentifier

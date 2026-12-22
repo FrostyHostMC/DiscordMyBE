@@ -165,6 +165,32 @@ interface ItemDefinitionEvidence {
   damage?: number;
   durability?: number;
   slot?: RemakeItem['slot'];
+  /** Plain item properties the definition itself declares (stack size, rarity, fire resistance). */
+  properties?: DeclaredItemProperties;
+  /** Overrides the default data weight; a bare definition is weaker than a behaviour signature. */
+  weight?: number;
+}
+
+/** Plain, behaviour-free item properties a definition document declares (never inferred). */
+export interface DeclaredItemProperties {
+  maxStackSize?: number;
+  rarity?: 'common' | 'uncommon' | 'rare' | 'epic';
+  fireResistant?: boolean;
+}
+
+/** Keys of a definition that only describe the item and never give it behaviour. */
+const PLAIN_DEFINITION_KEYS = new Set([
+  'max_stack_size', 'rarity', 'is_fire_resistant', 'fire_resistant', 'fireproof', 'glint', 'enchantment_glint_override',
+]);
+
+function declaredPropertiesOf(doc: Record<string, unknown>): DeclaredItemProperties {
+  const props: DeclaredItemProperties = {};
+  const stack = numberOf(doc.max_stack_size);
+  if (stack !== undefined && stack >= 1 && stack <= 64) props.maxStackSize = Math.floor(stack);
+  const rarity = typeof doc.rarity === 'string' ? doc.rarity.toLowerCase().split(':').pop() : '';
+  if (rarity === 'common' || rarity === 'uncommon' || rarity === 'rare' || rarity === 'epic') props.rarity = rarity;
+  if (doc.is_fire_resistant === true || doc.fire_resistant === true || doc.fireproof === true) props.fireResistant = true;
+  return props;
 }
 
 const DEFINITION_EXCLUDED_DIRS = /\/(models?|tags?|recipes?|loot_tables?|loot|advancements?|predicates?|textures?|lang|atlases|blockstates|particles?|sounds?|font|equipment|armor_trims?|tool_tiers?|tiers?)\//;
@@ -255,6 +281,27 @@ function evidenceFromDefinition(
   const slot = equippable && typeof equippable === 'object' ? String((equippable as Record<string, unknown>).slot ?? '').toLowerCase() : '';
   if (['head', 'chest', 'legs', 'feet'].includes(slot)) {
     return { role: 'armor', label: 'Wearable (equippable data component)', shape: 'block', capabilities: ['wearable'], detail: `data: equippable component, slot ${slot}`, durability: uses, slot: slot as RemakeItem['slot'] };
+  }
+  // A definition that declares no type and only plain properties proves a plain item: it exists and
+  // is deliberately behaviour-free (a Palladium-style item with just stack size / rarity). Its
+  // properties are carried over; no behaviour is invented for it.
+  const keys = Object.keys(doc);
+  if (doc.type === undefined && keys.length > 0 && keys.every((key) => PLAIN_DEFINITION_KEYS.has(key))) {
+    const properties = declaredPropertiesOf(doc);
+    const declared = Object.entries({
+      'stack size': properties.maxStackSize,
+      rarity: properties.rarity,
+      'fire resistant': properties.fireResistant,
+    }).filter(([, value]) => value !== undefined).map(([key, value]) => `${key} ${value}`);
+    return {
+      role: 'material',
+      label: 'Plain item (definition declares no behaviour type)',
+      shape: 'flat',
+      capabilities: [],
+      detail: `data: item definition declares no type and only plain properties${declared.length ? ` (${declared.join(', ')})` : ''}`,
+      properties,
+      weight: 0.55,
+    };
   }
   return null;
 }
@@ -387,12 +434,14 @@ export function createItemSemanticContext(input: {
       // 4b. The item's own declared definition document (type, tier, data components).
       const definition = definitionsById.get(id.toLowerCase());
       let declaredStats: { damage?: number; durability?: number } = {};
+      let declaredProperties: DeclaredItemProperties | undefined;
       if (definition) {
         const fromDefinition = evidenceFromDefinition(definition, tierDocuments);
         if (fromDefinition) {
           push(fromDefinition.role, fromDefinition.label, fromDefinition.shape, fromDefinition.capabilities,
-            'data-signature', WEIGHT_DATA, fromDefinition.detail, fromDefinition.slot);
+            'data-signature', fromDefinition.weight ?? WEIGHT_DATA, fromDefinition.detail, fromDefinition.slot);
           declaredStats = { damage: fromDefinition.damage, durability: fromDefinition.durability };
+          declaredProperties = fromDefinition.properties;
         }
       }
 
@@ -475,6 +524,7 @@ export function createItemSemanticContext(input: {
         slot: best.slot,
         declaredDamage: best.source === 'data-signature' ? declaredStats.damage : undefined,
         declaredDurability: best.source === 'data-signature' ? declaredStats.durability : undefined,
+        declaredProperties,
         entityLink: entityLink ?? undefined,
         projectileHint: projectileHintFor(`${lineage} ${code}`),
         uncertain: false,

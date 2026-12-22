@@ -35,6 +35,7 @@ import { runRegressionSuite } from '@/utils/regressionSuite';
 import { applyCanonicalGeometryRegistry } from '@/utils/geometryRegistry';
 import { rebuildTextureAtlases } from '@/utils/textureAtlasBuilder';
 import { isVanillaRetextureEntry, portVanillaResourcePack } from '@/utils/vanillaResourcePackPort';
+import { normalizeArchiveRoot } from '@/utils/archiveRoot';
 import { runBedrockSchemaGate } from '@/utils/bedrockSchemaGate';
 import { runPostProcessPass } from '@/utils/bedrockPostProcess';
 import { enforceItemIconsAndBlockGeometry } from '@/utils/itemIconAtlas';
@@ -1426,8 +1427,12 @@ export interface ConvertJavaToBedrockOptions {
 }
 
 export async function convertJavaToBedrockAddon(
-  options: ConvertJavaToBedrockOptions,
+  rawOptions: ConvertJavaToBedrockOptions,
 ): Promise<RemakeResult> {
+  // A wrapper directory around the real archive root would hide every file from the later stages.
+  const options: ConvertJavaToBedrockOptions = rawOptions.entries
+    ? { ...rawOptions, entries: normalizeArchiveRoot(rawOptions.entries) }
+    : rawOptions;
   setAutoUpscaleLegacyTextures(options.enableUpscaling);
   // Vanilla-namespace block/item textures and OptiFine connected-texture files retexture the game's own
   // content, they are not a mod's content. They are handled by the vanilla resource-pack port below, so
