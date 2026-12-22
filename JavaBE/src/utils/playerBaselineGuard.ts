@@ -1,5 +1,6 @@
 import {
   PLAYER_BASELINE_ENTRIES,
+  VANILLA_PLAYER_ANIMATIONS as VANILLA_PLAYER_ANIMATIONS_MAP,
   VANILLA_PLAYER_ANIMATION_IDS,
   VANILLA_PLAYER_CONTROLLER_IDS,
   VANILLA_PLAYER_ANIMATE,
@@ -244,6 +245,21 @@ export function guaranteePlayerBaselineWiring(input: {
       }
     }
 
+    // The vanilla `root` controller already starts every other vanilla player controller and pose from its own
+    // first-/third-person states (first_person_attack, first_person_map, melee_spear, look_at_target, crossbow,
+    // blink...). Starting them a second time from scripts.animate plays each twice, which doubles the first-person
+    // hand and attack transforms (arms and held items end up inside the camera). Only root and ported entries stay.
+    const vanillaIds = new Set(Object.values(VANILLA_PLAYER_ANIMATIONS_MAP));
+    const dedupedAnimate = animate.filter((item) => {
+      const names = typeof item === 'string' ? [item] : isRecord(item) ? Object.keys(item) : [];
+      if (names.length === 0) return true;
+      return !names.every((alias) => alias !== 'root' && vanillaIds.has(String(animations[alias] ?? '')));
+    });
+    if (dedupedAnimate.length !== animate.length) {
+      report.animateEntriesRestored += 0;
+      animate.length = 0; animate.push(...dedupedAnimate);
+      changed = true;
+    }
     for (const item of animate) {
       const names = typeof item === 'string' ? [item] : isRecord(item) ? Object.keys(item) : [];
       for (const alias of names) {

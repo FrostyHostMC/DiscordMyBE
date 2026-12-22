@@ -68,6 +68,8 @@ const SUPPORTED_CONDITIONS = new Set([
   'palladium:on_ground', 'palladium:in_water', 'palladium:is_moving', 'palladium:is_fast_flying',
   'palladium:is_hovering_or_flying', 'palladium:is_hovering_or_levitating', 'palladium:pose', 'palladium:empty_slot',
   'palladium:experience_level_buyable', 'palladium:scoreboard_score_buyable',
+  'palladium:ability_ticks', 'palladium:ability_first_tick', 'palladium:ability_on_cooldown', 'palladium:is_hovering',
+  'palladium:has_movement_input',
 ]);
 
 const REASON_KEY_DRIVEN = 'needs a custom key press, which Bedrock cannot bind';
@@ -392,8 +394,14 @@ export function detectKeyAbilities(entries: ExtractedZipEntry[]): KeyAbility[] {
   return [...detectPalladiumKeyAbilities(entries), ...detectLangKeyBinds(entries)];
 }
 
-export function portPalladiumPowers(entries: ExtractedZipEntry[], keyMappings: Record<string, string> = {}): {
+export function portPalladiumPowers(
+  entries: ExtractedZipEntry[],
+  keyMappings: Record<string, string> = {},
+  clientEntities: ReadonlySet<string> = new Set<string>(),
+): {
   script: string;
+  /** Form entities the script spawns: the pack's own entity each render layer shows, and the AI-less copy made for it. */
+  forms: Array<{ source: string; form: string; anims: string[] }>;
   /** Icons the generated ability-bar HUD needs: HUD code -> source archive path (empty source = generic icon). */
   hudIcons: Array<{ code: string; source: string }>;
   files: Record<string, string>;
@@ -411,6 +419,65 @@ export function portPalladiumPowers(entries: ExtractedZipEntry[], keyMappings: R
   const powers: Array<{ id: string; abilities: CompiledAbility[] }> = [];
   const bindings: Array<{ slot: string; items: string[]; power: string }> = [];
   const files: Record<string, string> = {};
+  const forms = new Map<string, { source: string; form: string; anims: string[] }>();
+  const layerTriggers = new Map<string, Map<string, string>>();
+  const entryText = new Map<string, ExtractedZipEntry>();
+  for (const entry of entries) if (!entry.isDirectory) entryText.set(entry.path.replace(/\\/g, '/').toLowerCase(), entry);
+  const layerForm = (layerId: string): { source: string; form: string; anims: string[] } | null => {
+    const m = layerId.match(/^([^:]+):(.+)$/);
+    if (!m) return null;
+    const entry = entryText.get(`assets/${m[1]}/palladium/render_layers/${m[2]}.json`.toLowerCase());
+    if (!entry) return null;
+    const models: string[] = [];
+    const walk = (node: unknown) => {
+      const rec = asRecord(node);
+      if (!rec) return;
+      const m = rec.model;
+      if (typeof m === 'string') models.push(m);
+      else {
+        // {normal, slim} or {base, variables}: the first geometry string is the one to show.
+        const mr = asRecord(m);
+        const first = mr && (mr.normal ?? mr.base ?? mr.default ?? Object.values(mr).find((v) => typeof v === 'string'));
+        if (typeof first === 'string') models.push(first);
+      }
+      if (Array.isArray(rec.animation_controller)) {
+        for (const ctl of rec.animation_controller) {
+          const cr = asRecord(ctl); const trig = cr && asRecord(cr.triggers);
+          if (!cr || !trig || typeof cr.name !== 'string') continue;
+          for (const [tn, steps] of Object.entries(trig)) {
+            const st = Array.isArray(steps) ? asRecord(steps[0]) : null;
+            if (st && typeof st.animation === 'string') triggers.set(`${cr.name}/${tn}`, st.animation);
+          }
+        }
+      }
+      if (Array.isArray(rec.layers)) for (const child of rec.layers) walk(child);
+    };
+    const triggers = new Map<string, string>();
+    try { walk(JSON.parse(new TextDecoder().decode(entry.data))); } catch { return null; }
+    layerTriggers.set(layerId, triggers);
+    const VARIANT_ORDER = ['default', 'prototype', '10k'];
+    let source: string | null = null;
+    let stem = '';
+    for (const model of models) {
+      if (!/geo\.json$/i.test(model)) continue;
+      const ns = model.includes(':') ? model.split(':')[0] : m[1];
+      const base = model.replace(/^[^:]*:/, '').split('/').pop()!.replace(/\.geo\.json$/i, '').toLowerCase();
+      if (!/#/.test(base)) {
+        if (clientEntities.has(`${ns}:${base}`)) { source = `${ns}:${base}`; stem = base; break; }
+        continue;
+      }
+      // A #VARIABLE in the name (per-skin geometry): use the pack's own variant, default skin first.
+      const rx = new RegExp(`^${ns}:${base.replace(/[.*+?^${}()|[\]\\]/g, '\\$&').replace(/#[a-z0-9_]+/gi, '([a-z0-9_]+)')}$`);
+      const hits = [...clientEntities].filter((id) => rx.test(id));
+      hits.sort((a, b) => {
+        const ra = VARIANT_ORDER.findIndex((v) => a.endsWith(`_${v}`)); const rb = VARIANT_ORDER.findIndex((v) => b.endsWith(`_${v}`));
+        return (ra < 0 ? 9 : ra) - (rb < 0 ? 9 : rb) || a.localeCompare(b);
+      });
+      if (hits[0]) { source = hits[0]; stem = hits[0].split(':')[1]; break; }
+    }
+    if (!source) return null;
+    return { source, form: `jbe_form:${slug(m[1])}_${slug(stem)}`, anims: [] };
+  };
 
   for (const entry of entries) {
     if (entry.isDirectory) continue;
@@ -479,6 +546,21 @@ export function portPalladiumPowers(entries: ExtractedZipEntry[], keyMappings: R
         compiled.tick = [`#particle ${particle}`];
       } else if (/(^|[:_])explosion$/.test(type) && Number.isFinite(Number(ability.strength))) {
         compiled.first = [`#explode ${Math.min(10, Math.max(0, Number(ability.strength)))} ${ability.causes_fire === true ? 1 : 0}`];
+      } else if (type === 'geckolib:render_layer_animation' && typeof ability.render_layer === 'string') {
+        const form = layerForm(ability.render_layer);
+        const anim = layerTriggers.get(ability.render_layer)?.get(`${ability.controller}/${ability.animation_trigger}`);
+        if (!form || !anim) { note(REASON_RENDER); continue; }
+        const known = forms.get(form.form) ?? form;
+        if (!known.anims.includes(anim)) known.anims.push(anim);
+        forms.set(form.form, known);
+        compiled.first = [`#anim ${form.form} ${anim}`];
+      } else if (type === 'palladium:render_layer' && typeof ability.render_layer === 'string') {
+        const form = layerForm(ability.render_layer);
+        if (!form) { note(REASON_RENDER); continue; }
+        if (!forms.has(form.form)) forms.set(form.form, form);
+        compiled.tick = [`#form ${form.form}`];
+        compiled.last = [`#unform ${form.form}`];
+        report.approximated.push({ ability: name, note: `render layer ${ability.render_layer} shown as the ${form.source} model following the player, who is made invisible while it is active` });
       } else if (applyGenericAbility(type, ability, compiled, report, name)) {
         // handled by the shape-based rules above
       } else if (type === 'palladium:attribute_modifier') {
@@ -500,6 +582,11 @@ export function portPalladiumPowers(entries: ExtractedZipEntry[], keyMappings: R
         const granted = effectsFromImmunity(ability);
         if (granted.length === 0) { note('damage immunity to a source Bedrock cannot grant'); continue; }
         for (const effect of granted) { compiled.effects.push(effect); report.approximated.push({ ability: name, note: effect.note }); }
+      } else if (type === 'palladium:hide_body_part') {
+        const parts = new Set(strings(ability.body_parts).map((x) => x.replace(/_overlay$/, '')));
+        if (parts.size < 5) { note('hides only some body parts, which Bedrock cannot do to the player model'); continue; }
+        compiled.effects.push({ effect: 'invisibility', level: 0, note: `hiding ${parts.size} body parts approximated as full invisibility` });
+        report.approximated.push({ ability: name, note: `hiding ${parts.size} body parts approximated as full invisibility (Bedrock cannot hide single parts of the player model)` });
       } else if (/animation_timer/.test(type)) {
         // The timer's `value` property is read by ability_integer_property conditions; the animation it
         // drives is handled by the resource-pack stages.
@@ -568,7 +655,7 @@ export function portPalladiumPowers(entries: ExtractedZipEntry[], keyMappings: R
   }
   report.notPorted = [...reasons.entries()].map(([reason, count]) => ({ reason, count })).sort((a, b) => b.count - a.count);
 
-  if (powers.length === 0 && langKeys.length === 0) return { script: '', hudIcons: [], files: {}, report };
+  if (powers.length === 0 && langKeys.length === 0) return { script: '', forms: [], hudIcons: [], files: {}, report };
   // Ability bar: the first HUD_SLOTS key-driven abilities of each power get an icon code. The icon is the
   // ability's own texture when the archive ships it; vanilla or missing icons use the generic icon ('00').
   const entryPaths = new Map<string, string>();
@@ -604,7 +691,7 @@ export function portPalladiumPowers(entries: ExtractedZipEntry[], keyMappings: R
   });
   return {
     script: RUNTIME.replace('__TABLE__', () => table).replace('__KEYMAP__', () => JSON.stringify(keyMap)).replace('__KEYLABELS__', () => JSON.stringify(keyLabels)).replace('__LANGKEYS__', () => JSON.stringify(langKeys)),
-    hudIcons, files, report,
+    forms: [...forms.values()], hudIcons, files, report,
   };
 }
 
@@ -625,6 +712,7 @@ export function formatPalladiumPortLog(report: PalladiumPortReport): string[] {
 const RUNTIME = `// ── Palladium power runtime (generated by JavaBE) ──
 import { world as palWorld, system as palSystem, EquipmentSlot as PalSlot } from '@minecraft/server';
 const PALLADIUM = __TABLE__;
+const palForms = new Map();
 const PAL_SLOTS = { mainhand: PalSlot.Mainhand, offhand: PalSlot.Offhand, head: PalSlot.Head, chest: PalSlot.Chest, legs: PalSlot.Legs, feet: PalSlot.Feet };
 const PAL_KEYMAP = __KEYMAP__;
 const PAL_KEYLABELS = __KEYLABELS__;
@@ -715,6 +803,11 @@ function palCond(player, c, st) {
     case 'palladium:entity_type': return palPath(player.typeId) === palPath(c.entity_type);
     case 'palladium:animation_timer_ability':
     case 'palladium:ability_integer_property': { const o = palOther(player, c, st); const v = (o && o.v && o.v[c.ability]) || 0; return v >= (c.min === undefined ? -2147483648 : Number(c.min)) && v <= (c.max === undefined ? 2147483647 : Number(c.max)); }
+    case 'palladium:ability_ticks': { const o = palOther(player, c, st); if (!o || !o.enabled[c.ability]) return false; const n = (palSystem.currentTick - (o['since:' + c.ability] || palSystem.currentTick)) + 1; return n >= (c.min === undefined ? 0 : Number(c.min)) && n <= (c.max === undefined ? 2147483647 : Number(c.max)); }
+    case 'palladium:ability_first_tick': { const o = palOther(player, c, st); return !!(o && o.enabled[c.ability] && !o['was:' + c.ability]); }
+    case 'palladium:ability_on_cooldown': { const o = palOther(player, c, st); const k = o && o.k && o.k[c.ability]; return !!(k && k.cd > palSystem.currentTick); }
+    case 'palladium:is_hovering': return !!player.isFlying;
+    case 'palladium:has_movement_input': { try { const v = player.getVelocity(); return Math.abs(v.x) + Math.abs(v.z) > 0.01; } catch (e) { return false; } }
     case 'palladium:is_under_water': return !!player.isInWater;
     case 'palladium:has_effect': { try { return !!player.getEffect(String(c.effect).replace(/^minecraft:/, '')); } catch (e) { return false; } }
     case 'palladium:dimension': return palPath(player.dimension.id) === palPath(c.dimension);
@@ -803,6 +896,22 @@ function palNative(player, cmd) {
         }
       }
     } catch (e) {}
+  } else if (a[0] === '#form') {
+    try {
+      const key = player.id + '|' + a[1]; let f = palForms.get(key);
+      const valid = f && (typeof f.isValid === 'function' ? f.isValid() : f.isValid);
+      if (!valid) {
+        const mine = 'jbe_form_' + player.id;
+        for (const old of player.dimension.getEntities({ tags: [mine], type: a[1] })) { try { old.remove(); } catch (e) {} }
+        f = player.dimension.spawnEntity(a[1], player.location); f.addTag('jbe_form'); f.addTag(mine); palForms.set(key, f);
+      }
+      f.teleport(player.location, { dimension: player.dimension, rotation: { x: 0, y: player.getRotation().y } });
+      player.addEffect('invisibility', 10, { amplifier: 0, showParticles: false });
+    } catch (e) {}
+  } else if (a[0] === '#anim') {
+    try { const f = palForms.get(player.id + '|' + a[1]); if (f) f.playAnimation(a[2]); } catch (e) {}
+  } else if (a[0] === '#unform') {
+    try { const key = player.id + '|' + a[1]; const f = palForms.get(key); if (f) { f.remove(); palForms.delete(key); } } catch (e) {}
   } else if (a[0] === '#sound') {
     if (palSystem.currentTick % (Number(a[2]) || 40) === 0) player.runCommand('playsound ' + a[1] + ' @a ~ ~ ~ 1 1');
   }
@@ -845,7 +954,7 @@ function palTick(player) {
     }
     for (const a of power.abilities) {
       const on = st.enabled[a.name]; const was = !!st['was:' + a.name];
-      if (on && !was) palRun(player, a.first);
+      if (on && !was) { st['since:' + a.name] = palSystem.currentTick; palRun(player, a.first); }
       if (on) { palRun(player, a.tick); for (const e of a.effects) { try { player.addEffect(e.effect, 40, { amplifier: e.level, showParticles: false }); } catch (err) {} } }
       if (!on && was) palRun(player, a.last);
       st['was:' + a.name] = on;

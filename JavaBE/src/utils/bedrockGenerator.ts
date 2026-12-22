@@ -241,6 +241,7 @@ export async function generateBedrockRemake(
       if (result.stats.registeredItems.length > 0) {
         log(`[ANALYSIS] Registered items detected: ${result.stats.registeredItems.slice(0, 8).join(', ')}`);
       }
+      await yieldToUi();
       stages.ok('decompile', 'Archive decompile & classification', `${result.stats.classesCount} classes, ${result.stats.texturesCount} textures`);
     } catch (decompileError) {
       console.warn('[JavaBE] Decompilation fallback:', decompileError);
@@ -251,8 +252,10 @@ export async function generateBedrockRemake(
         // items/entities/classes and disconnected every later evidence-driven stage.
         decompileStats = statsOverride;
         log(`[DECOMPILE:RECOVERY] Reusing the successful inspection snapshot for ${statsOverride.modName}: ${statsOverride.classesCount} classes, ${statsOverride.registeredItems.length} registered items, ${statsOverride.registeredEntities?.length ?? 0} registered entities.`);
+        await yieldToUi();
         stages.ok('decompile', 'Archive decompile & classification', `reused prior inspection snapshot after repeat-pass error: ${detail}`);
       } else {
+        await yieldToUi();
         stages.fail(
           'decompile',
           'Archive decompile & classification',
@@ -282,6 +285,7 @@ export async function generateBedrockRemake(
   // 1c. Universal Texture Engine: decode every texture, preserve dimensions/alpha,
   // interpret Java .mcmeta animation data and plan flipbooks before any file is written.
   const textureEngine = await runUniversalTextureEngine(fileEntries ?? [], assetIndex, log);
+  await yieldToUi();
   stages.ok(
     'textures-engine',
     'Universal texture engine',
@@ -304,6 +308,7 @@ export async function generateBedrockRemake(
       stats: decompileStats,
       onLog: log,
     });
+    await yieldToUi();
     stages.ok(
       'source-discovery',
       'Universal source discovery',
@@ -317,6 +322,7 @@ export async function generateBedrockRemake(
       documents: sourceDocuments,
       onLog: log,
     });
+    await yieldToUi();
     stages.ok(
       'source-ir',
       'Universal intermediate representation',
@@ -326,6 +332,7 @@ export async function generateBedrockRemake(
     // The IR is diagnostic evidence. When it cannot be built it is reported as NOT MEASURED,
     // never as an empty success, and the conversion itself continues.
     const detail = error instanceof Error ? error.message : String(error);
+    await yieldToUi();
     stages.skip('source-ir', 'Universal intermediate representation', `NOT MEASURED — ${detail}`);
     log(`[IR:ERROR] The intermediate representation could not be built (${detail}); the IR is reported as NOT MEASURED and the conversion continues.`);
   }
@@ -434,6 +441,7 @@ export async function generateBedrockRemake(
   }
 
   const modelResult = extractAndPortModels(decompileStats?.modId || id, fileEntries, mobIds, log, assetIndex, mobLinks);
+  await yieldToUi();
   stages.ok('models', 'Java model recovery', `${modelResult.entityGeometries.size} entity model(s), ${modelResult.itemGeometries.size} item model(s), ${modelResult.stats.polyMeshModelsConverted} polygon mesh(es)`);
 
   await yieldToUi();
@@ -461,9 +469,11 @@ export async function generateBedrockRemake(
       it.hasOriginalTexture = derived?.isAuthenticModTexture ?? false;
       it.hasOriginalModel = derived?.isAuthenticModModel ?? false;
     }
+    await yieldToUi();
     stages.ok('textures', 'Item texture & geometry derivation', `${itemAssets.size} derived asset(s)`);
   } catch (assetError) {
     console.warn('[Aippy] Item asset derivation failed:', assetError);
+    await yieldToUi();
     stages.fail(
       'textures',
       'Item texture & geometry derivation',
@@ -479,6 +489,7 @@ export async function generateBedrockRemake(
   const recipeResult = extractAndPortRecipes(decompileStats?.modId || id, items, fileEntries, log);
   log(`[RECIPES] Recipe pipeline ready: ${recipeResult.stats.recipesConverted} converted from mod, ${recipeResult.stats.fallbackRecipesCount} contextual fallbacks.`);
 
+  await yieldToUi();
   stages.ok(
     'recipes',
     'Recipe conversion',
@@ -503,6 +514,7 @@ export async function generateBedrockRemake(
     },
     portAnalysis.entities,
   );
+  await yieldToUi();
   stages.ok(
     'animations',
     'Animation & controller conversion',
@@ -1127,12 +1139,14 @@ export async function generateBedrockRemake(
   }
 
   if (packs) {
+    await yieldToUi();
     stages.ok(
       'pack-assembly',
       'Behavior & resource pack assembly',
       `${Object.keys(packs.resourcePackFiles).length} resource / ${Object.keys(packs.behaviorPackFiles).length} behavior files`,
     );
   } else {
+    await yieldToUi();
     stages.fail('pack-assembly', 'Behavior & resource pack assembly', 'no pack object was produced');
   }
 
@@ -1151,12 +1165,14 @@ export async function generateBedrockRemake(
       })
     : null;
   if (entityEngine) {
+    await yieldToUi();
     stages.ok(
       'entity-engine',
       'Entity & animation engine',
       `${entityEngine.renderControllersGenerated} render controller(s), ${entityEngine.textureVariantsRegistered} texture / ${entityEngine.geometryVariantsRegistered} geometry variant(s), ${entityEngine.attachablesGenerated} attachable(s)`,
     );
   } else {
+    await yieldToUi();
     stages.fail('entity-engine', 'Entity & animation engine', 'no assembled pack for entity definitions to bind to');
   }
 
@@ -1186,6 +1202,7 @@ export async function generateBedrockRemake(
     behaviorPackFiles: finalPacks.behaviorPackFiles,
     onLog: log,
   });
+  await yieldToUi();
   stages.ok('foliage-transparency', 'Foliage & plant pipeline', foliagePipeline.summary);
   healingResult.parityHealth.foliagePipeline = foliagePipeline;
   // Flipbooks are registered on the FINAL pack: every entry must reference a PNG and a
@@ -1243,6 +1260,7 @@ export async function generateBedrockRemake(
     stageFailed: stages.hasFailure(),
     onLog: log,
   });
+  await yieldToUi();
   stages.ok(
     'behavior-translation',
     'Behaviour translation engine',
@@ -1253,12 +1271,14 @@ export async function generateBedrockRemake(
   const behCount = Object.keys(finalPacks.behaviorPackFiles).length;
   log(`[PACK] Resource pack: ${resCount} files | Behavior pack: ${behCount} files`);
   if (stages.hasFailure()) {
+    await yieldToUi();
     stages.fail(
       'validation',
       'Runtime validation & bounded repair',
       `BLOCKED by failed stage(s): ${stages.failedLabels().join(', ')}`,
     );
   } else {
+    await yieldToUi();
     stages.ok(
       'validation',
       'Runtime validation & bounded repair',
@@ -1817,12 +1837,56 @@ export async function convertJavaToBedrockAddon(
   // Palladium-style powers (data/<ns>/palladium/powers + item_powers) -> script runtime. Merged into
   // scripts/main.js BEFORE the script-retention check below so the entry module and its manifest
   // declaration are kept; the grant/revoke functions are added after the generated-content strip.
-  const palladiumPort = portPalladiumPowers(options.entries ?? [], options.keyMappings ?? {});
+  // Client entities the pack already defines: a Palladium render layer shows one of them as the player's form.
+  const clientEntityIds = new Set<string>();
+  for (const [path, content] of Object.entries(remake.resourcePackFiles)) {
+    if (!path.startsWith('entity/') || typeof content !== 'string') continue;
+    const id = content.match(/"identifier"\s*:\s*"([^"]+)"/)?.[1];
+    if (id) clientEntityIds.add(id);
+  }
+  const palladiumPort = portPalladiumPowers(options.entries ?? [], options.keyMappings ?? {}, clientEntityIds);
   if (palladiumPort.script) {
     const existingMain = typeof remake.behaviorPackFiles['scripts/main.js'] === 'string'
       ? (remake.behaviorPackFiles['scripts/main.js'] as string)
       : '';
     remake.behaviorPackFiles['scripts/main.js'] = appendScriptBlock(existingMain, palladiumPort.script);
+  }
+  for (const form of palladiumPort.forms) {
+    // A copy of the source entity's client definition under the form id, plus a server entity with no AI, no
+    // collision and no damage: the script keeps it on the player and removes it when the ability ends.
+    const clientPath = Object.keys(remake.resourcePackFiles).find((path) => path.startsWith('entity/')
+      && typeof remake.resourcePackFiles[path] === 'string'
+      && (remake.resourcePackFiles[path] as string).includes(`"identifier": "${form.source}"`));
+    if (!clientPath) continue;
+    const client = JSON.parse(remake.resourcePackFiles[clientPath] as string) as Record<string, any>;
+    client['minecraft:client_entity'].description.identifier = form.form;
+    // Animations a layer trigger plays on this form: register them by name so playAnimation can find them.
+    if (form.anims.length > 0) {
+      const registered: Record<string, string> = { ...(client['minecraft:client_entity'].description.animations ?? {}) };
+      for (const anim of form.anims) {
+        const known = Object.values(remake.resourcePackFiles).some((c) => typeof c === 'string' && c.includes(`"${anim}"`));
+        if (known) registered[anim] = anim;
+      }
+      client['minecraft:client_entity'].description.animations = registered;
+    }
+    const fileName = form.form.replace(':', '_');
+    remake.resourcePackFiles[`entity/${fileName}.entity.json`] = JSON.stringify(client, null, 2);
+    remake.behaviorPackFiles[`entities/${fileName}.json`] = JSON.stringify({
+      format_version: '1.20.80',
+      'minecraft:entity': {
+        description: { identifier: form.form, is_spawnable: false, is_summonable: true, is_experimental: false },
+        components: {
+          'minecraft:type_family': { family: ['jbe_form'] },
+          'minecraft:health': { value: 1, max: 1 },
+          'minecraft:collision_box': { width: 0.01, height: 0.01 },
+          'minecraft:physics': { has_gravity: false, has_collision: false },
+          'minecraft:pushable': { is_pushable: false, is_pushable_by_piston: false },
+          'minecraft:knockback_resistance': { value: 1 },
+          'minecraft:damage_sensor': { triggers: [{ cause: 'all', deals_damage: 'no' }] },
+          'minecraft:persistent': {},
+        },
+      },
+    }, null, 2);
   }
   for (const line of formatPalladiumPortLog(palladiumPort.report)) integrityLog(line);
   // A script is only kept when a source-driven stage produced one: recovered automation or the

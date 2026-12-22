@@ -110,6 +110,7 @@ const SKIN_LAYER_RE = /(^|_)(glow|glowing|emissive|overlay|outer|inner|mask|tint
  * ranked so the body sheet always outranks its layers, and a `claimed` set keeps one sheet from
  * being bound to two different creatures.
  */
+const skinIndexCache = new WeakMap<ExtractedZipEntry[], Array<{ path: string; lower: string; scope: Set<string>; stem: string; stemKey: string; layered: boolean }>>();
 function findArchiveSkinFor(
   archiveEntries: ExtractedZipEntry[] | undefined,
   owner: string,
@@ -121,17 +122,24 @@ function findArchiveSkinFor(
   const slug = wanted.join('');
   const longest = [...wanted].sort((a, b) => b.length - a.length)[0] ?? '';
   let best: { path: string; score: number } | null = null;
-  for (const entry of archiveEntries) {
-    const path = entry.path.replace(/\\/g, '/');
-    const lower = path.toLowerCase();
-    if (!lower.endsWith('.png')) continue;
-    if (lower.includes('/gui/') || lower.includes('/items/') || lower.includes('/item/') || lower.includes('/particles/') || lower.includes('/font/')) continue;
+  // Path parsing and token sets are built once per archive; every owner then only scores them.
+  let index = skinIndexCache.get(archiveEntries);
+  if (!index) {
+    index = [];
+    for (const entry of archiveEntries) {
+      const path = entry.path.replace(/\\/g, '/');
+      const lower = path.toLowerCase();
+      if (!lower.endsWith('.png')) continue;
+      if (lower.includes('/gui/') || lower.includes('/items/') || lower.includes('/item/') || lower.includes('/particles/') || lower.includes('/font/')) continue;
+      const segments = lower.slice(0, -4).split('/');
+      const stem = segments.pop() ?? '';
+      const scope = new Set([...identityTokens(stem), ...identityTokens(segments.join(' '))]);
+      index.push({ path, lower, scope, stem, stemKey: stem.replace(/[^a-z0-9]/g, ''), layered: SKIN_LAYER_RE.test(stem) });
+    }
+    skinIndexCache.set(archiveEntries, index);
+  }
+  for (const { path, lower, scope, stem, stemKey, layered } of index) {
     if (claimed?.has(lower)) continue;
-    const segments = lower.slice(0, -4).split('/');
-    const stem = segments.pop() ?? '';
-    const scope = new Set([...identityTokens(stem), ...identityTokens(segments.join(' '))]);
-    const stemKey = stem.replace(/[^a-z0-9]/g, '');
-    const layered = SKIN_LAYER_RE.test(stem);
     let score = 0;
     if (wanted.every((token) => scope.has(token))) {
       score = stemKey === slug ? 100 : 80;

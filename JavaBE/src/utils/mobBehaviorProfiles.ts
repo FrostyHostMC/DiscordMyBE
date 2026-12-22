@@ -91,18 +91,29 @@ function firstFloat(text: string, patterns: RegExp[]): number | null {
  * Looks for the mob's own data files (loot tables, biome spawn pools). Only an
  * exact identifier match counts — a neighbour's loot table must never be adopted.
  */
+const evidenceCache = new WeakMap<string[], Array<{ raw: string; flat: string; isLoot: boolean; isSpawn: boolean }>>();
 function findDataEvidence(mobId: string, archivePaths: string[], kind: 'spawn' | 'loot'): string | null {
   const needle = compact(mobId);
   const tokens = words(mobId).map(stem);
   if (needle.length < 3 && tokens.length === 0) return null;
-  for (const raw of archivePaths) {
-    const path = raw.replace(/\\/g, '/').toLowerCase();
-    const isLoot = /loot_tables?\//.test(path) || /\/loot\//.test(path);
-    const isSpawn = /(^|\/)(spawn_rules|spawn|worldgen|biomes?)\//.test(path) || /_spawn\.json$/.test(path);
-    if (kind === 'loot' ? !isLoot : !isSpawn) continue;
-    const flat = compact(path);
-    if (needle.length >= 3 && flat.includes(needle)) return raw;
-    if (tokens.length > 0 && tokens.every((token) => flat.includes(token))) return raw;
+  // Per-path work is done once per archive, not once per mob: a modpack with hundreds of mobs re-lowercased
+  // and re-flattened every path for every lookup.
+  let index = evidenceCache.get(archivePaths);
+  if (!index) {
+    index = [];
+    for (const raw of archivePaths) {
+      const path = raw.replace(/\\/g, '/').toLowerCase();
+      const isLoot = /loot_tables?\//.test(path) || /\/loot\//.test(path);
+      const isSpawn = /(^|\/)(spawn_rules|spawn|worldgen|biomes?)\//.test(path) || /_spawn\.json$/.test(path);
+      if (!isLoot && !isSpawn) continue;
+      index.push({ raw, flat: compact(path), isLoot, isSpawn });
+    }
+    evidenceCache.set(archivePaths, index);
+  }
+  for (const item of index) {
+    if (kind === 'loot' ? !item.isLoot : !item.isSpawn) continue;
+    if (needle.length >= 3 && item.flat.includes(needle)) return item.raw;
+    if (tokens.length > 0 && tokens.every((token) => item.flat.includes(token))) return item.raw;
   }
   return null;
 }
