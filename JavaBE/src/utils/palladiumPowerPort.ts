@@ -36,6 +36,8 @@ interface CompiledAbility {
   hud?: string;
   /** Palladium animation timer: the ability keeps an integer `value` that rises to this maximum while enabled and falls to 0 while not. */
   timer?: number;
+  /** Palladium energy bar spent per game tick while the ability is enabled. */
+  energy?: { bar: string; amount: number };
 }
 
 export interface PalladiumPortReport {
@@ -69,7 +71,7 @@ const SUPPORTED_CONDITIONS = new Set([
   'palladium:is_hovering_or_flying', 'palladium:is_hovering_or_levitating', 'palladium:pose', 'palladium:empty_slot',
   'palladium:experience_level_buyable', 'palladium:scoreboard_score_buyable',
   'palladium:ability_ticks', 'palladium:ability_first_tick', 'palladium:ability_on_cooldown', 'palladium:is_hovering',
-  'palladium:has_movement_input',
+  'palladium:has_movement_input', 'palladium:energy_bar', 'palladium:is_in_rain',
 ]);
 
 const REASON_KEY_DRIVEN = 'needs a custom key press, which Bedrock cannot bind';
@@ -85,11 +87,23 @@ function strings(value: unknown): string[] {
   return Array.isArray(value) ? value.filter((v): v is string => typeof v === 'string') : [];
 }
 
+/**
+ * Condition types whose exact id varies per mod/namespace but whose SUFFIX names a well-known
+ * shared-addon-library or community-convention check (e.g. a wall-climb API, a mainhand/offhand
+ * cast check). Matched by suffix, not by any specific mod's namespace, so this covers any mod that
+ * registers a custom condition of that shape -- nothing here is hardcoded to one mod.
+ */
+const GENERIC_CONDITION_SUFFIXES = [':is_mainhand', ':on_wall', ':wall_move'];
+function genericConditionSuffix(type: string): string | null {
+  for (const suf of GENERIC_CONDITION_SUFFIXES) if (type.endsWith(suf)) return suf;
+  return null;
+}
+
 function conditionsSupported(list: unknown[]): boolean {
   return list.every((raw) => {
     const cond = asRecord(raw);
     if (!cond || typeof cond.type !== 'string') return false;
-    if (!SUPPORTED_CONDITIONS.has(cond.type)) return false;
+    if (!SUPPORTED_CONDITIONS.has(cond.type) && !genericConditionSuffix(cond.type)) return false;
     if (Array.isArray(cond.conditions)) return conditionsSupported(cond.conditions);
     return true;
   });
@@ -241,6 +255,12 @@ function approximateAttribute(ability: Json): { effect: string; level: number; n
       return up ? out('dolphins_grace', 0, `+${amount} swim speed`) : null;
     case 'destroy_speed':
       return up ? out('haste', lvl(amount / 0.2), `+${amount} mining speed`) : null;
+    case 'entity_gravity':
+    case 'gravity':
+      // Any mod that reduces the vanilla gravity attribute (flight/hover/float/low-gravity abilities) --
+      // Bedrock has no raw gravity knob, so a reduction is approximated as Slow Falling (descends gently,
+      // no fall damage). An increase (falls faster) has no Bedrock equivalent and is left unported.
+      return !up ? out('slow_falling', 0, `${amount} gravity`) : null;
     default:
       return null;
   }
@@ -416,7 +436,7 @@ export function portPalladiumPowers(
   const reasons = new Map<string, number>();
   const note = (reason: string) => reasons.set(reason, (reasons.get(reason) ?? 0) + 1);
 
-  const powers: Array<{ id: string; abilities: CompiledAbility[] }> = [];
+  const powers: Array<{ id: string; abilities: CompiledAbility[]; bars?: Record<string, { max: number; inc: number; start: number }> }> = [];
   const bindings: Array<{ slot: string; items: string[]; power: string }> = [];
   const files: Record<string, string> = {};
   const forms = new Map<string, { source: string; form: string; anims: string[] }>();
@@ -502,6 +522,14 @@ export function portPalladiumPowers(
     const abilityMap = asRecord(json.abilities);
     if (!abilityMap) continue;
     const abilities: CompiledAbility[] = [];
+    // Energy bars the power declares: a capped counter that refills by `auto_increase_per_tick` and is spent by abilities.
+    const bars: Record<string, { max: number; inc: number; start: number }> = {};
+    for (const [barName, rawBar] of Object.entries(asRecord(json.energy_bars) ?? {})) {
+      const bar = asRecord(rawBar); if (!bar) continue;
+      const max = Number(bar.max) > 0 ? Number(bar.max) : 100;
+      const inc = Number(bar.auto_increase_per_tick) || 0;
+      bars[barName] = { max, inc, start: Number.isFinite(Number(bar.start)) ? Number(bar.start) : (inc > 0 ? 0 : max) };
+    }
     for (const [name, rawAbility] of Object.entries(abilityMap)) {
       const ability = asRecord(rawAbility);
       if (!ability || typeof ability.type !== 'string') continue;
@@ -540,10 +568,27 @@ export function portPalladiumPowers(
         const filter = `r=${radius},tag=!jbe_caster${exclusion ? `,tag=!${exclusion}` : ''}`;
         compiled.tick = ['tag @s add jbe_caster', `damage @e[${filter}] ${amount} entity_attack`, 'tag @s remove jbe_caster'];
         if (Number(ability.fire_seconds) > 0) compiled.tick.push(`#ignite ${radius} ${Number(ability.fire_seconds)}`);
-      } else if (type === 'palladium:particles' && typeof ability.particle === 'string') {
-        const particle = bedrockParticle(ability.particle);
-        if (!particle) { note(`particle ${ability.particle} has no verified Bedrock particle`); continue; }
-        compiled.tick = [`#particle ${particle}`];
+      } else if (type === 'palladium:particles' && (typeof ability.particle === 'string' || typeof ability.particle_type === 'string')) {
+        const javaParticle = String(ability.particle ?? ability.particle_type);
+        // A mod-namespaced particle has no Bedrock id of its own; use the vanilla particle of the same name.
+        const particle = bedrockParticle(javaParticle.includes(':') && !javaParticle.startsWith('minecraft:') ? `minecraft:${javaParticle.split(':')[1]}` : javaParticle);
+        if (!particle) { note(`particle ${javaParticle} has no verified Bedrock particle`); continue; }
+        // The emitter file (amount, random offset, motion) decides how dense the burst is.
+        let amount = 4; let spread = 0.6;
+        const emitterId = strings(ability.emitter)[0];
+        const em = emitterId?.match(/^([^:]+):(.+)$/);
+        const emitterEntry = em ? entryText.get(`assets/${em[1]}/palladium/particle_emitters/${em[2]}.json`.toLowerCase()) : undefined;
+        if (emitterEntry) {
+          try {
+            const e = asRecord(JSON.parse(new TextDecoder().decode(emitterEntry.data)));
+            if (e) {
+              const n = Number(e.amount); if (Number.isFinite(n) && n > 0) amount = Math.min(12, Math.max(1, Math.round(n / 8)));
+              const r = Array.isArray(e.offset_random) ? Math.max(...e.offset_random.map((v: unknown) => Math.abs(Number(v)) || 0)) : 0;
+              if (r > 0) spread = Math.min(2.5, Math.max(0.3, r / 10 + 0.3));
+            }
+          } catch { /* keep the defaults */ }
+        }
+        compiled.tick = [`#particles ${particle} ${amount} ${spread.toFixed(2)}`];
       } else if (/(^|[:_])explosion$/.test(type) && Number.isFinite(Number(ability.strength))) {
         compiled.first = [`#explode ${Math.min(10, Math.max(0, Number(ability.strength)))} ${ability.causes_fire === true ? 1 : 0}`];
       } else if (type === 'geckolib:render_layer_animation' && typeof ability.render_layer === 'string') {
@@ -620,10 +665,12 @@ export function portPalladiumPowers(
         note(`ability type "${type}" has no Bedrock equivalent`);
         continue;
       }
+      const usage = asRecord(ability.energy_bar_usage);
+      if (usage && typeof usage.energy_bar === 'string' && Number(usage.amount) > 0) compiled.energy = { bar: usage.energy_bar, amount: Number(usage.amount) };
       abilities.push(compiled);
       report.carried += 1;
     }
-    powers.push({ id, abilities });
+    powers.push({ id, abilities, bars });
     report.powers += 1;
     const grant = slug(id.replace(':', '_').replace(/\//g, '_'));
     files[`functions/palladium/grant_${grant}.mcfunction`] =
@@ -686,7 +733,7 @@ export function portPalladiumPowers(
     }
   }
   const table = JSON.stringify({
-    powers: powers.map((p) => ({ id: p.id, tag: `jbe_power_${slug(p.id.replace(':', '_').replace(/\//g, '_'))}`, abilities: p.abilities })),
+    powers: powers.map((p) => ({ id: p.id, tag: `jbe_power_${slug(p.id.replace(':', '_').replace(/\//g, '_'))}`, abilities: p.abilities, bars: p.bars })),
     bindings: bindings.map((b) => ({ ...b, tag: `jbe_power_${slug(b.power.replace(':', '_').replace(/\//g, '_'))}` })),
   });
   return {
@@ -789,6 +836,19 @@ function palOther(player, c, st) {
   const pid = c.power && c.power !== 'null' ? c.power : st.pid;
   return pid === st.pid ? st : palState.get(player.id + '|' + pid);
 }
+/** Is there a solid, non-liquid block directly ahead of the player at roughly chest height? Used
+ * by any mod's wall-climb / wall-cling style condition (matched generically by suffix above). */
+function palFacingSolidBlock(player) {
+  try {
+    const yaw = (player.getRotation().y) * Math.PI / 180;
+    const dx = -Math.sin(yaw), dz = Math.cos(yaw);
+    const l = player.location;
+    const bx = Math.floor(l.x + dx * 0.6), bz = Math.floor(l.z + dz * 0.6);
+    const by = Math.floor(l.y + 0.9);
+    const b = player.dimension.getBlock({ x: bx, y: by, z: bz });
+    return !!(b && !b.isAir && !b.isLiquid);
+  } catch (e) { return false; }
+}
 function palCond(player, c, st) {
   switch (c.type) {
     case 'palladium:has_tag': return player.hasTag(c.tag);
@@ -806,6 +866,8 @@ function palCond(player, c, st) {
     case 'palladium:ability_ticks': { const o = palOther(player, c, st); if (!o || !o.enabled[c.ability]) return false; const n = (palSystem.currentTick - (o['since:' + c.ability] || palSystem.currentTick)) + 1; return n >= (c.min === undefined ? 0 : Number(c.min)) && n <= (c.max === undefined ? 2147483647 : Number(c.max)); }
     case 'palladium:ability_first_tick': { const o = palOther(player, c, st); return !!(o && o.enabled[c.ability] && !o['was:' + c.ability]); }
     case 'palladium:ability_on_cooldown': { const o = palOther(player, c, st); const k = o && o.k && o.k[c.ability]; return !!(k && k.cd > palSystem.currentTick); }
+    case 'palladium:energy_bar': { const o = palOther(player, c, st); const v = o && o.bar ? (o.bar[c.energy_bar] || 0) : 0; return v >= (c.min === undefined ? -1e9 : Number(c.min)) && v <= (c.max === undefined ? 1e9 : Number(c.max)); }
+    case 'palladium:is_in_rain': { try { const w = player.dimension.getWeather(); if (String(w) === 'Clear') return false; const top = player.dimension.getTopmostBlock({ x: player.location.x, z: player.location.z }); return !top || player.location.y >= top.location.y; } catch (e) { return false; } }
     case 'palladium:is_hovering': return !!player.isFlying;
     case 'palladium:has_movement_input': { try { const v = player.getVelocity(); return Math.abs(v.x) + Math.abs(v.z) > 0.01; } catch (e) { return false; } }
     case 'palladium:is_under_water': return !!player.isInWater;
@@ -827,7 +889,17 @@ function palCond(player, c, st) {
     case 'palladium:scoreboard_score_buyable': return palScore(player, c.objective) >= (Number(c.score) || 0);
     case 'palladium:crouching': return !!player.isSneaking;
     case 'palladium:sprinting': return !!player.isSprinting;
-    default: return false;
+    default: {
+      const suf = genericConditionSuffix(String(c.type || ''));
+      if (!suf) return false;
+      if (suf === ':is_mainhand') { const want = String(c.hand_type || c.hand || 'right').toLowerCase(); return want !== 'left' && want !== 'offhand'; }
+      if (suf === ':on_wall') return !player.isOnGround && palFacingSolidBlock(player);
+      if (suf === ':wall_move') {
+        if (player.isOnGround || !palFacingSolidBlock(player)) return false;
+        try { const v = player.getVelocity(); return Math.abs(v.x) + Math.abs(v.z) > 0.01; } catch (e) { return true; }
+      }
+      return false;
+    }
   }
 }
 function palNative(player, cmd) {
@@ -844,6 +916,8 @@ function palNative(player, cmd) {
     }
   } else if (a[0] === '#particle') {
     try { const l = player.location; player.dimension.spawnParticle(a[1], { x: l.x, y: l.y + 1, z: l.z }); } catch (e) {}
+  } else if (a[0] === '#particles') {
+    try { const l = player.location; const n = Math.min(12, Number(a[2]) || 4); const sp = Number(a[3]) || 0.6; for (let i = 0; i < n; i++) player.dimension.spawnParticle(a[1], { x: l.x + (Math.random() - 0.5) * 2 * sp, y: l.y + 0.2 + Math.random() * 1.6, z: l.z + (Math.random() - 0.5) * 2 * sp }); } catch (e) {}
   } else if (a[0] === '#explode') {
     try { player.dimension.createExplosion(player.location, Number(a[1]) || 1, { causesFire: a[2] === '1', breaksBlocks: true, source: player }); } catch (e) {}
   } else if (a[0] === '#heal') {
@@ -938,7 +1012,8 @@ function palTick(player) {
     const active = palActive(player, power);
     if (!active && !st) continue;
     if (!st) {
-      st = { enabled: {}, unlocked: {}, k: {}, v: {}, pid: power.id }; palState.set(key, st);
+      st = { enabled: {}, unlocked: {}, k: {}, v: {}, bar: {}, pid: power.id }; palState.set(key, st);
+      for (const bn of Object.keys(power.bars || {})) st.bar[bn] = power.bars[bn].start;
       for (const a of power.abilities) { const info = PAL_KEYLABELS[power.id + '#' + a.name]; if (info) { try { player.sendMessage('§e[Power] ' + info.label + ': ' + info.trigger); } catch (e) {} } }
     }
     for (let pass = 0; pass < 2; pass++) {
@@ -949,12 +1024,14 @@ function palTick(player) {
         st.enabled[a.name] = unlocked && a.enable.every((c) => palCond(player, c, st));
       }
     }
+    for (const bn of Object.keys(power.bars || {})) { const b = power.bars[bn]; st.bar[bn] = Math.min(b.max, (st.bar[bn] || 0) + b.inc * 2); }
     for (const a of power.abilities) {
       if (a.timer) { const cur = st.v[a.name] || 0; st.v[a.name] = st.enabled[a.name] ? Math.min(a.timer, cur + 1) : Math.max(0, cur - 1); }
     }
     for (const a of power.abilities) {
       const on = st.enabled[a.name]; const was = !!st['was:' + a.name];
       if (on && !was) { st['since:' + a.name] = palSystem.currentTick; palRun(player, a.first); }
+      if (on && a.energy && st.bar) st.bar[a.energy.bar] = Math.max(0, (st.bar[a.energy.bar] || 0) - a.energy.amount * 2);
       if (on) { palRun(player, a.tick); for (const e of a.effects) { try { player.addEffect(e.effect, 40, { amplifier: e.level, showParticles: false }); } catch (err) {} } }
       if (!on && was) palRun(player, a.last);
       st['was:' + a.name] = on;
